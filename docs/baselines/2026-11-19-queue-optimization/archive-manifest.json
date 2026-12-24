@@ -1,0 +1,18 @@
+{
+  "session": {
+    "archive": "work/archives/queue-optimization-20261119/evidence.zip",
+    "sha256": "2E4593B17F6FFCFB4F7142CE2F53E3D31AC2337C32803E150CEF0272762450DA",
+    "entries": 1116,
+    "fileManifest": "work/archives/queue-optimization-20261119/files.json",
+    "fileManifestSha256": "8C0231362E3BA6F5D606C51975E41F5CE8835A852092B991E68AF076F7341B18"
+  },
+  "regression": {
+    "archive": "work/archives/queue-optimization-20261119/regression-evidence.zip",
+    "sha256": "4EFB62FF7B46144BD1176CE0419380A9FDD38C5DCEEB080153EE690399709C62",
+    "entries": 8,
+    "fileManifest": "work/archives/queue-optimization-20261119/regression-files.json",
+    "fileManifestSha256": "BC5848D23B9D8B031F981CE73A77AD0252D9E6609E0AA43A476BDDB4218FEF3B"
+  },
+  "allEntryHashesVerified": true,
+  "workingCopiesRetained": true
+}

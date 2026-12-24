@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "phase": "Control-failed-Reference-not-run",
+  "evidenceRoot": "work/architecture-decision-20261116",
+  "manifest": "work/architecture-decision-20261116/final-manifest.json",
+  "manifestSha256": "BB0958777269558F7DA3A1A9FC50686DB45CCFDCAC4D5EFB1E23AA0179C24614",
+  "files": 715,
+  "bytes": 16019690.0,
+  "allEntriesVerified": true,
+  "head": "3b0e6d80e72de3fece3544536f474e31760bf698",
+  "baselineJarSha256": "CCC73C8859636D3159C4CB8802259556DD5DF9E04D1DA4E441C37808F5E9418B",
+  "candidateJarSha256": "B773AC65F947054FC740F33FEED94E955DE3D21330048DBEED45B51059040EF7",
+  "adopted": false,
+  "performanceAcceptance": "unmet-control-repeatability-failed-candidate-unmeasured",
+  "preparationManifest": "work/architecture-decision-20261116/preparation-manifest.json",
+  "preparationManifestSha256": "28EF70EC11D815C5FF6D48DFDBC73ED2B153BAE54137177AEED783E2DA0DD937"
+}

@@ -1,0 +1,11 @@
+{
+  "verifiedUtc": "2026-11-19T10:11:20.7172154Z",
+  "entries": 816,
+  "sourceManifestEntriesVerified": 815,
+  "archivePath": "work/archives/verify-inplace-remove-followup-20261119/evidence.zip",
+  "archiveSha256": "5B6090483B4BE81AD62C5758787142B1027A2C41701007B82A3D29433B2BD7DB",
+  "fileManifestPath": "work/archives/verify-inplace-remove-followup-20261119/files.json",
+  "fileManifestSha256": "D310A9CBA4AB1EA5FB99AB2EA83662458463662832B33E8B8DED477B6970FABF",
+  "allEntryHashesVerified": true,
+  "workingCopiesRetained": true
+}

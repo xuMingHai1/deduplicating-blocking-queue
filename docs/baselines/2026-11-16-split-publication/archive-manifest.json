@@ -1,0 +1,19 @@
+{
+  "kind": "local-evidence-archive",
+  "experiment": "split-publication-20261116",
+  "verdict": "FAIL",
+  "adoption": "DO_NOT_ADOPT",
+  "sourceHead": "3b0e6d80e72de3fece3544536f474e31760bf698",
+  "candidateJarSha256": "5D311690F17631D93F9D925D17A0888AD65B1940373A9178A4F122EE9903DEA7",
+  "directory": "work/split-publication-20261116",
+  "manifest": "work/split-publication-20261116/evidence-manifest.json",
+  "manifestSha256": "B31B3E0F5EC176A528F6A96A8465EF5D71BBD389A699CD801ECA131FEDF391B8",
+  "archive": "work/archives/split-publication-20261116/split-publication-20261116.zip",
+  "archiveSha256": "FC5689B11106E7C982658C271F8055EC7F36815F9F157801E24C4EF591634C28",
+  "archiveBytes": 6728128,
+  "verifiedEntries": 993,
+  "rawBytes": 10241759.0,
+  "archiveVerified": true,
+  "workingCopiesPreserved": true,
+  "availability": "Local ignored evidence; not included in a Git clone"
+}

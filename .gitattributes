@@ -1,0 +1,8 @@
+* text=auto eol=lf
+*.java text eol=lf
+*.md text eol=lf
+*.xml text eol=lf
+*.yml text eol=lf
+*.ps1 text eol=lf
+# Only summaries and manifests remain here; original bytes live in checked archives.
+docs/baselines/** text eol=lf

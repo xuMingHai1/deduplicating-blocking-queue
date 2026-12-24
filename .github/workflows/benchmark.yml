@@ -1,0 +1,43 @@
+name: Manual benchmark
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Benchmark suite (hosted runner results are diagnostic)
+        required: true
+        type: choice
+        default: 'Queue(Pool|Transfer)Benchmark'
+        options:
+          - 'Queue(Pool|Transfer)Benchmark'
+          - QueueTransferBenchmark
+          - QueuePoolBenchmark
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - run: mvn -B -ntp verify
+      - name: Measure completed work
+        shell: bash
+        env:
+          BENCHMARK_SUITE: ${{ inputs.suite }}
+        run: |
+          mkdir -p benchmark-runs/ci
+          git rev-parse HEAD > benchmark-runs/ci/commit.txt
+          java -version 2> benchmark-runs/ci/java.txt
+          lscpu > benchmark-runs/ci/cpu.txt
+          sha256sum benchmarks/target/benchmarks.jar > benchmark-runs/ci/jar.sha256
+          java -jar benchmarks/target/benchmarks.jar "$BENCHMARK_SUITE" -p tokens=0 -prof gc -foe true -rf json -rff benchmark-runs/ci/results.json -o benchmark-runs/ci/jmh.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: benchmark-${{ github.sha }}
+          path: benchmark-runs/ci/

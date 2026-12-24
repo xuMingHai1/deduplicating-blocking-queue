@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "kind": "local-evidence-manifest",
+  "evidenceRoot": "work/architecture-feasibility-20261116",
+  "manifest": "work/architecture-feasibility-20261116/evidence-manifest.json",
+  "manifestSha256": "52EA10C60181A30601F95AEE73256EAD2E3BCD552F1E1A5F5B34219DE4CCA39E",
+  "fileCount": 719,
+  "head": "3b0e6d80e72de3fece3544536f474e31760bf698",
+  "jarSha256": "38911EF9FB1A7F0F8498EC0A179C3ED74C638C2B66C8ECDC33060900F40B09B7",
+  "distribution": "Raw evidence is local only and is not included by git clone."
+}

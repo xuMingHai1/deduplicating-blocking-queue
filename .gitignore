@@ -1,0 +1,28 @@
+**/target/
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+/work/
+/benchmark-runs/
+*.jfr
+# Baselines keep summaries and archive indexes; raw evidence belongs in work/.
+/docs/baselines/*
+!/docs/baselines/README.md
+!/docs/baselines/archive-manifest.json
+!/docs/baselines/*/
+/docs/baselines/*/*
+!/docs/baselines/*/README.md
+!/docs/baselines/*/archive-manifest.json
+
+# Local publishing credentials and signing material
+/settings.xml
+/settings-security.xml
+.env
+.env.local
+*.key
+*.gpg
+*.p12
+*.pfx
+*.pem
+*.asc

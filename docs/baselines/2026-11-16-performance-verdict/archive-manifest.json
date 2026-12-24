@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "evidenceRoot": "work/performance-verdict-20261116",
+  "manifest": "work/performance-verdict-20261116/evidence-manifest.json",
+  "manifestSha256": "F9E00F593DADF1E4B1AB7FDA9FE675CE5449E6E5537C098C494ADD5552A1C37A",
+  "files": 596,
+  "bytes": 4454877.0,
+  "allEntriesVerified": true,
+  "statisticalVerdict": "INCONCLUSIVE",
+  "engineeringDecision": "DO_NOT_ADOPT",
+  "completedRuns": 96,
+  "cells": 12,
+  "elapsedMilliseconds": 875944,
+  "candidateJarSha256": "B773AC65F947054FC740F33FEED94E955DE3D21330048DBEED45B51059040EF7",
+  "historicalEvidenceUnchanged": true,
+  "mainInputsUnchanged": true,
+  "gitIndexUnchanged": true
+}
