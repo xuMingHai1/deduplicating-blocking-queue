@@ -234,6 +234,11 @@ public final class DeduplicatingBlockingQueue<E> extends AbstractQueue<E>
 
     // Requires putLock, prepareIndex(snapshot), and snapshot occupancy < capacity.
     private int enqueue(E element, Object key, int hash, int bucket) {
+        return enqueue(element, key, hash, bucket, true);
+    }
+
+    // Batch admission defers the broadcast until all keys have been published.
+    private int enqueue(E element, Object key, int hash, int bucket, boolean signalWaiters) {
         int slot = producer.putIndex;
         elements[slot] = element;
         tickets[slot] = ++producer.nextTicket;
@@ -242,7 +247,7 @@ public final class DeduplicatingBlockingQueue<E> extends AbstractQueue<E>
         indexSlots[slot] = bucket;
         producer.putIndex = next(slot);
         int previousCount = (int) state.getAndIncrement();
-        if (waitingProducers != 0) {
+        if (signalWaiters && waitingProducers != 0) {
             // Admission changes two predicates: capacity AND key presence.
             // Equal-key waiters may now finish even if this insertion fills the
             // queue. A single signal could wake only a different-key waiter.
@@ -448,6 +453,79 @@ public final class DeduplicatingBlockingQueue<E> extends AbstractQueue<E>
             signalNotEmpty();
         }
         return true;
+    }
+
+    /**
+     * Attempts to admit a collection while acquiring the producer lock once.
+     *
+     * <p>Elements are snapshotted and their keys/hashes are computed before the
+     * lock is acquired. Under the lock, elements are considered in source order:
+     * keys still queued are skipped. A concurrent dequeue allows the same key
+     * to be admitted again within this batch. Processing stops at the first
+     * new key that cannot fit. The count is not a source offset for retries.
+     * Earlier successful insertions are not rolled back if a later equality
+     * check throws.</p>
+     *
+     * <p>This method does not wait for capacity. It can reduce producer lock
+     * acquisitions and waiter notifications for callers that naturally submit
+     * batches, at the cost of holding the producer lock for the whole admission
+     * pass. It does not improve the single-element submission path.</p>
+     *
+     * @param source elements to consider in iteration order
+     * @return number of elements newly enqueued
+     * @throws NullPointerException if the collection, an element, or a key is null
+     * @throws RejectedExecutionException if insertions have been closed
+     */
+    public int offerAll(Collection<? extends E> source) {
+        Objects.requireNonNull(source, "source");
+        Object[] batch = source.toArray();
+        Object[] batchKeys = new Object[batch.length];
+        int[] hashes = new int[batch.length];
+        for (int i = 0; i < batch.length; i++) {
+            @SuppressWarnings("unchecked")
+            E element = (E) batch[i];
+            Object key = keyOf(element);
+            batchKeys[i] = key;
+            hashes[i] = spread(key);
+        }
+
+        int inserted = 0;
+        boolean notifyConsumers = false;
+        acquireLock(putLock);
+        try {
+            checkOpen();
+            for (int i = 0; i < batch.length; i++) {
+                long snapshot = state.get();
+                prepareIndex(snapshot);
+                int slot = find(batchKeys[i], hashes[i], (int) snapshot);
+                if (slot >= 0) {
+                    if ((int) snapshot < elements.length) {
+                        notFull.signal();
+                    }
+                    continue;
+                }
+                if ((int) snapshot == elements.length) {
+                    break;
+                }
+                @SuppressWarnings("unchecked")
+                E element = (E) batch[i];
+                int previousCount = enqueue(element, batchKeys[i], hashes[i], -slot - 1, false);
+                inserted++;
+                if (previousCount == 0) {
+                    notifyConsumers = true;
+                }
+            }
+        } finally {
+            if (inserted > 0 && waitingProducers != 0) {
+                // Recheck key presence even if the batch filled the queue.
+                notFull.signalAll();
+            }
+            putLock.unlock();
+            if (notifyConsumers) {
+                signalNotEmpty();
+            }
+        }
+        return inserted;
     }
 
     @Override

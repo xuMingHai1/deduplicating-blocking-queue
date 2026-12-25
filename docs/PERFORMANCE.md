@@ -163,3 +163,7 @@ Transfer 的一次正常返回对应 64 次已完成出队，Pool 对应 64 个�
 `IterationCountsProfiler` 可选导出 JMH 1.37 Throughput、batchSize=1 的 `measuredOps`/`allOps` long 元数据，已按每调用操作数归一化，不再乘批量或线程数。真实 fork 已用线程私有计数核对 allOps；measuredOps 尚无独立运行时计时区间 oracle，只核对了生成 stub 的计数路径。InternalProfiler 没有逐线程 stub 边界回调；不能用迭代 teardown 总数或共享 Control 标志声称独立验证 measuredOps。
 
 “精确导出”仅指无损保存 JMH 提供的 long：JMH RawResults 中间字段为 double，因此超过整数精确范围时，最终 long 不能恢复此前丢失的精度。合成大整数序列化测试不证明 JMH 全链路任意计数精确。导出不提供实际纳秒，也未接入固定验收协议；历史 JSON 不补填。Q-MEAS-03 按此范围关闭，详见 [计时计数边界](baselines/2026-11-09-measuredops-boundary/README.md)。
+
+## 批量提交诊断
+
+`QueueBatchBenchmark` 对比逐项 `put` 与 `offerAll` / `addAll` 的 64 项批量提交，等待对应消费者全部完成后才计为一次完整传输。它是独立诊断基准，不属于既有 12 格参考矩阵，不可替代原始 Transfer/Pool 验收，也不能据此声称单项提交或 8P/1C 核心锁竞争已改善。批量 API 的适用性取决于调用方是否本来就拥有可合并的工作集合。

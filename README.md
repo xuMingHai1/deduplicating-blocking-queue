@@ -56,6 +56,7 @@ class Example {
 | `offerOrGet(e)` | 返回新入队的元素或已排队的原对象，新 key 遇满返回 `null` |
 | `offerOrGet(key, factory)` | 仅在新 key 有空间入队时调用工厂，返回规则同上 |
 | `offerOrGetOutsideLock(key, factory)` | 锁外构造后重新查重并检查容量，可能丢弃候选对象 |
+| `offerAll(collection)` | 按顺序跳过仍在排队的 key，遇到放不下的新 key 就停止，返回新增数量 |
 | `take()`、`poll()` | 按 FIFO 取出，出队时同时释放容量和去重资格 |
 
 **接入风险**　key 在排队和重叠操作期间必须稳定。`offerOrGet(key, factory)` 的锁内工厂、key 提取器、相等性和散列方法、`drainTo` 的目标回调都应快速完成，避免阻塞或重入本队列。关闭插入后，空队列上的 `take()` 仍会等待，调用方需管理消费者退出。竞争时可能暂留已出队引用，可用 `trimRetired()` 主动清理。示例中任一提交者取消共享的 `Future` 都会影响其他持有者。[完整 API 与接入契约](docs/API.md)
