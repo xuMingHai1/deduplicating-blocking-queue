@@ -167,3 +167,22 @@ Transfer 的一次正常返回对应 64 次已完成出队，Pool 对应 64 个�
 ## 批量提交诊断
 
 `QueueBatchBenchmark` 对比逐项 `put` 与 `offerAll` / `addAll` 的 64 项批量提交，等待对应消费者全部完成后才计为一次完整传输。它是独立诊断基准，不属于既有 12 格参考矩阵，不可替代原始 Transfer/Pool 验收，也不能据此声称单项提交或 8P/1C 核心锁竞争已改善。批量 API 的适用性取决于调用方是否本来就拥有可合并的工作集合。
+
+## JFR park 线程归因
+
+`benchmarks/tools/SummarizeJfr.java` 除原有 CPU 栈和按方法汇总的 park 数据外，还输出 CPU 样本的线程分布，以及按 Java 线程名、队列调用位置和前 12 层栈签名聚合的 park 事件（最多 40 行）。这有助于区分 JMH 生产者、虚拟消费者和执行器工作线程的等待来源，避免仅看全局方法总数而混淆不同角色。
+
+CPU 样本读取 `sampledThread`，park 读取事件线程。同名线程合并统计。每份录制中，CPU 线程和 park 明细分别保留先遇到的最多 1024 组，每个分组键最多 4096 个 UTF-16 代码单元。达到上限后继续累加已保留组，单独报告未纳入分组的样本数、park 次数和时长。CPU 前 30、park 前 40 只在保留组内排名，后出现的热点可能未入榜。总样本数和按位置汇总的 park 仍覆盖所有相关事件。
+
+park 时长跨线程可能重叠，阈值以下等待不会出现，未记录事件不表示没有竞争。CPU 样本也不是精确 CPU 时间。该工具不增加队列插桩、不改变基准工作量，也不构成锁等待总量或吞吐验收。运行方式保持不变：
+
+```powershell
+java -Xmx128m benchmarks/tools/SummarizeJfr.java benchmark-runs/locks benchmark-runs/locks-summary.md
+```
+
+用 Java 21 在新目录生成真实录制并校验 CPU 线程、无栈 park、明细上限和溢出统计：
+
+```powershell
+javac --release 21 -d benchmarks/target/jfr-tests benchmarks/tools/SummarizeJfr.java benchmarks/tests/SummarizeJfrTest.java
+java -Xmx128m -cp benchmarks/target/jfr-tests SummarizeJfrTest benchmark-runs/jfr-test-new
+```
