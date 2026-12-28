@@ -5,7 +5,7 @@
   <parent>
     <groupId>io.github.xuminghai1</groupId>
     <artifactId>deduplicating-blocking-queue-parent</artifactId>
-    <version>0.1.0-alpha.4</version>
+    <version>0.1.0-alpha.5</version>
     <relativePath>../../pom.xml</relativePath>
   </parent>
   <artifactId>deduplicating-blocking-queue-tools</artifactId>
