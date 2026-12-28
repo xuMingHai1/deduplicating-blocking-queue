@@ -88,6 +88,15 @@ class QueueToolTest {
     }
 
     @Test
+    void jfrStagingSkipsNestedSpacesAndAvoidsTheVolumeRoot() {
+        Path volume = tmp.toAbsolutePath().getRoot();
+        Path runs = volume.resolve("project/benchmark-runs");
+        assertEquals(runs, Benchmarks.jcmdSafeAncestor(runs.resolve("queue tests/jfr/JMH recording")));
+        assertEquals(runs, Benchmarks.jcmdSafeAncestor(runs.resolve("JMH recording")));
+        assertNull(Benchmarks.jcmdSafeAncestor(volume.resolve("project with spaces/runs/JMH recording")));
+    }
+
+    @Test
     void missingOrInvalidRecordingCannotCompleteAProfile() throws IOException {
         assertThrows(IllegalArgumentException.class, () -> Benchmarks.verifyRecordings(tmp, 1));
         Files.writeString(tmp.resolve("profile.jfr"), "invalid");

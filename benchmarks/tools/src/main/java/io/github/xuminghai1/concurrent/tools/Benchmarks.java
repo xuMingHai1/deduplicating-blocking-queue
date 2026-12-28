@@ -173,12 +173,7 @@ final class Benchmarks {
         Path destination = root.resolve("jfr");
         Path recordings = destination;
         if (!safeForJcmd(destination)) {
-            Path temp = safeForJcmd(root.getParent()) ? root.getParent()
-                    : Path.of(System.getProperty("java.io.tmpdir")).toAbsolutePath();
-            require(safeForJcmd(temp), "Use a result directory or java.io.tmpdir without spaces for JFR");
-            require(Files.getFileStore(temp).equals(Files.getFileStore(root)),
-                    "Set java.io.tmpdir to a directory on the same volume as the JFR result");
-            recordings = Files.createTempDirectory(temp, "queue-jfr-");
+            recordings = Files.createTempDirectory(jfrStagingParent(root), "queue-jfr-");
             meta.addProperty("jfrStagingDirectory", recordings.toString());
         }
         try {
@@ -196,6 +191,27 @@ final class Benchmarks {
             if (!recordings.equals(destination)) Files.move(recordings, destination);
         }
         verifyRecordings(destination, results(root).size());
+    }
+
+    private static Path jfrStagingParent(Path result) throws IOException {
+        // The system temp directory can be on another drive. Keep the final
+        // directory move on the result volume even with nested paths containing spaces.
+        var volume = Files.getFileStore(result);
+        Path parent = jcmdSafeAncestor(result);
+        if (parent != null && Files.isWritable(parent) && volume.equals(Files.getFileStore(parent))) {
+            return parent;
+        }
+        Path temp = Path.of(System.getProperty("java.io.tmpdir")).toAbsolutePath();
+        require(safeForJcmd(temp) && Files.isWritable(temp) && volume.equals(Files.getFileStore(temp)),
+                "Use a writable java.io.tmpdir without spaces on the same volume as the JFR result");
+        return temp;
+    }
+
+    static Path jcmdSafeAncestor(Path result) {
+        for (Path p = result.getParent(); p != null && p.getParent() != null; p = p.getParent()) {
+            if (safeForJcmd(p)) return p;
+        }
+        return null;
     }
 
     private static boolean safeForJcmd(Path path) {

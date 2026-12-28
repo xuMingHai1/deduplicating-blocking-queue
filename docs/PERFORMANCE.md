@@ -166,7 +166,7 @@ scoreConfidence 必须是两个包围 score 的有限数值边界，允许负下
 
 `run` 支持用 `-Producers 8,32 -Workers 1` 选择组合，`-Diagnostic` 缩短为每组 1 fork、2 次预热和 3 次测量。`-FlightRecording` 同时保存 JFR。采样运行不能用于性能验收。为避免同名 `profile.jfr` 被覆盖，开启 JFR 时限定为 1 fork。
 
-工具会核对每个结果都有可读的录制。JMH 1.37 调用 `jcmd` 时可能丢失路径含空格的录制。遇到这种路径，工具会在同卷的无空格临时目录录制，再移到结果目录的 `jfr/`。若上级目录和系统临时目录都不适用，请指定无空格的结果路径，或在 `java -jar` 的 `-jar` 前设置 `-Djava.io.tmpdir=目录`。
+工具会核对每个结果都有可读的录制。JMH 1.37 调用 `jcmd` 时可能丢失路径含空格的录制。工具会向上查找最近的无空格上级目录，在同卷且可写时用它暂存录制，再移到结果目录的 `jfr/`。若该目录不适用，工具会尝试系统临时目录。也可在 `java -jar` 的 `-jar` 前设置 `-Djava.io.tmpdir=目录`，指定与结果目录同卷、可写且无空格的临时目录。
 
 ```text
 jfr configure --input profile.jfc --output locks.jfc "jdk.ThreadPark#threshold=100 us" "jdk.ExecutionSample#period=1 ms"
