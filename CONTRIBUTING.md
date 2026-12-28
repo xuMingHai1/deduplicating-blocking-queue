@@ -10,4 +10,12 @@ For a correctness fix, add a deterministic failing regression where feasible. Fo
 
 Performance experiments may fail. Report those failures and retain the evidence; do not replace them with a favorable short run. CI checks correctness and packaging, while benchmark runs remain explicit.
 
-See [project layout](docs/PROJECT_LAYOUT.md) for documentation and evidence entry points. Keep temporary experiments in ignored `work/`, raw local benchmark runs in `benchmark-runs/`, and build outputs in module `target/` directories. Preserve active checkpoints and frozen evidence. Before removing completed experiments, create a recovery archive and verify its contents against the original files; do not infer that an ignored file is disposable. The [evidence index](docs/baselines/README.md) documents archive recovery and availability. Avoid committing repeated source snapshots, generated classes, test XML, or whole fixture trees. Reusable validation code belongs in `benchmarks/tests/`; archived inputs can be restored with `scripts/restore-evidence.ps1`.
+After changing benchmark tooling, run `java -jar benchmarks/tools/target/queue-tools.jar validate` after Maven verification. See [validation suites](docs/PERFORMANCE.md#性能工具回归) for individual checks and custom Maven repositories. Keep optional Map comparisons in `benchmarks/experiments/`.
+
+Use the same Maven and Java commands on Windows, Linux and macOS. Keep measurement rules, timeouts and evidence checks in the Java tools. Update the [command table](docs/PERFORMANCE.md#跨平台命令) when adding or renaming an entry point.
+
+Keep temporary experiments in `work/`, raw local runs in `benchmark-runs/` and build outputs in module `target/` directories. Reuse shared runners and fixtures where isolation permits. Copy only the inputs needed to reproduce a trial, including frozen source and JARs. Avoid copying earlier outputs, unrelated tests or caches into each candidate.
+
+At the end of a study, group completed runs by topic under `work/archives/`. Record original relative paths, sizes and SHA-256 hashes. Read back every archive entry and recheck the source before removing any verified working copy. Retain live checkpoints, referenced helpers, signed artifacts and nested Git working trees. Git ignore rules alone do not establish that a file is disposable.
+
+See [project layout](docs/PROJECT_LAYOUT.md) for documentation and the [evidence index](docs/baselines/README.md) for archive availability. Use `java -jar benchmarks/tools/target/queue-tools.jar restore -Experiment ID` for the 87 topics in the original baseline archive. For later archives, follow the instructions in the corresponding manifest or local archive directory.

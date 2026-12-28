@@ -25,12 +25,12 @@
 
 ## 恢复单个主题
 
-使用 PowerShell 7。脚本先校验整个归档 SHA-256，再逐文件校验；目标目录必须尚不存在。默认恢复到忽略目录 `work/restored-evidence/<主题>/`，不把附件重新放回 Git。
+先在仓库根目录运行 `mvn -B -ntp verify`。恢复工具先校验整个归档的 SHA-256，再逐文件校验。目标目录必须尚不存在。默认恢复到忽略目录 `work/restored-evidence/<主题>/`。
 
-```powershell
-./scripts/restore-evidence.ps1 -Experiment 2026-11-10-head-removal
-# 恢复包存放在其他位置时：
-./scripts/restore-evidence.ps1 -Experiment 2026-11-10-head-removal -Archive ./backups/baselines-20261110.zip
+```text
+java -jar benchmarks/tools/target/queue-tools.jar restore -Experiment 2026-11-10-head-removal
+# 归档包位于其他目录时改用下方命令
+java -jar benchmarks/tools/target/queue-tools.jar restore -Experiment 2026-11-10-head-removal -Archive ./backups/baselines-20261110.zip
 ```
 
 恢复后的主题目录含原版 README 和全部原始相对路径。新主题将原始附件放在 `work/` 的独立目录，仓库只追加简洁 README 与归档绑定，不追加完整源码副本、编译输出或测试报告。

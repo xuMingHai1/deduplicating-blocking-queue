@@ -35,6 +35,7 @@
     <module>queue</module>
     <module>examples</module>
     <module>benchmarks</module>
+    <module>benchmarks/tools</module>
   </modules>
   <properties>
     <maven.compiler.release>21</maven.compiler.release>
@@ -105,6 +106,7 @@
               <excludeArtifacts>
                 <artifactId>deduplicating-blocking-queue-examples</artifactId>
                 <artifactId>deduplicating-blocking-queue-benchmarks</artifactId>
+                <artifactId>deduplicating-blocking-queue-tools</artifactId>
               </excludeArtifacts>
             </configuration>
           </plugin>

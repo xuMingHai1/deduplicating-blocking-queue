@@ -27,6 +27,8 @@ jobs:
           cache: maven
       - name: Compile, test, and package
         run: mvn -B -ntp verify
+      - name: Validate benchmark tools
+        run: java -jar benchmarks/tools/target/queue-tools.jar validate -ResultDirectory "benchmark-runs/queue tests"
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v4

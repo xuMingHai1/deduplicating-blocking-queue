@@ -42,6 +42,9 @@ public final class RunBudgetFixture {
                 System.out.println("owned-tree-started");
                 if (mode.equals("tree")) {
                     Thread.sleep(60_000);
+                } else {
+                    // Give the launcher time to observe the child before it is reparented.
+                    Thread.sleep(500);
                 }
             }
             default -> throw new IllegalArgumentException(mode);

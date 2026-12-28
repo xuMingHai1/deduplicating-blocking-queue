@@ -24,7 +24,9 @@ Java 21 有界 FIFO 阻塞队列。多个生产者提交相同 key 时，队列�
 mvn -B -ntp verify
 ```
 
-该命令运行队列与示例的测试，并构建 JMH 基准。核心 JAR 位于 `queue/target/deduplicating-blocking-queue-0.1.0-alpha.4.jar`。要在另一 Maven 项目中使用本地构建的版本，可先执行 `mvn -B -ntp -pl queue -am install`，再添加依赖 `io.github.xuminghai1:deduplicating-blocking-queue:0.1.0-alpha.4`。
+Windows、Linux 和 macOS 使用相同的 Maven 和 Java 命令。构建后，可运行 `java -jar benchmarks/tools/target/queue-tools.jar validate` 验证性能工具。[跨平台命令](docs/PERFORMANCE.md#跨平台命令)
+
+`verify` 运行队列、示例和工具的单元测试，分别打包 JMH 基准和命令行工具。核心 JAR 位于 `queue/target/deduplicating-blocking-queue-0.1.0-alpha.4.jar`。要在另一 Maven 项目中使用本地构建的版本，可先执行 `mvn -B -ntp -pl queue -am install`，再添加依赖 `io.github.xuminghai1:deduplicating-blocking-queue:0.1.0-alpha.4`。
 
 ## 使用队列
 
