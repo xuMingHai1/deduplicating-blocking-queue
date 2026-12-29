@@ -69,6 +69,36 @@ final class DeduplicatingBlockingQueueDrainRolloverTest {
         }
     }
 
+    @Test
+    void fullLapAtWrappedOffsetPreservesReinsertedIdentity() throws Exception {
+        for (int capacity : new int[] {31, 32, 33, 256}) {
+            var queue = new DeduplicatingBlockingQueue<Item>(capacity);
+            seedEmptySequence(queue, -16);
+            queue.add(new Item(-1, 0));
+            queue.remove(); // Start the full lap at a nonzero ring offset.
+            var items = new ArrayList<Item>();
+            for (int i = 0; i < capacity; i++) {
+                var item = new Item(i, 0);
+                items.add(item);
+                queue.add(item);
+            }
+            var stale = queue.iterator();
+            assertSame(items.getFirst(), stale.next());
+            var drained = new ArrayList<Item>();
+            assertEquals(capacity, queue.drainTo(drained));
+            for (int i = 0; i < capacity; i++) {
+                assertSame(items.get(i), drained.get(i));
+                assertTrue(queue.offer(items.get(i)));
+            }
+            stale.remove();
+            for (var item : items) {
+                assertSame(item, queue.offerOrGet(new Item(item.key(), 1)));
+                assertSame(item, queue.poll());
+            }
+            assertTrue(queue.isEmpty());
+        }
+    }
+
     private static void seedEmptySequence(DeduplicatingBlockingQueue<?> queue,
                                           int sequence) throws Exception {
         // Only seed an empty, unpublished queue; both sequence coordinates must

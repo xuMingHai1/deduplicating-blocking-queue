@@ -185,6 +185,16 @@ public final class DeduplicatingBlockingQueue<E> extends AbstractQueue<E>
     private void reclaim(long snapshot) {
         int consumedSequence = (int) (snapshot >>> 32);
         int count = (int) snapshot;
+        if (count == 0 && elements.length >= 32
+                && consumedSequence - producer.reclaimedSequence == elements.length) {
+            // A full lap leaves reclaimIndex unchanged. Each reverse position
+            // is overwritten on insertion before it can be used again.
+            Arrays.fill(elements, null);
+            Arrays.fill(keys, null);
+            Arrays.fill(index, 0L);
+            producer.reclaimedSequence = consumedSequence;
+            return;
+        }
         if (count == 0 || (count == 1 && consumedSequence - producer.reclaimedSequence > 1)) {
             // With at most one survivor we can discard a whole retired prefix
             // without repeatedly shifting the same collision chain.
