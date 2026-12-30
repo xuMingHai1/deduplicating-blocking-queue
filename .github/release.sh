@@ -21,7 +21,18 @@ name=$core-$VERSION
 path=$group/$core/$VERSION
 
 check_ref() {
-  [[ $(gh api "$repo/commits/$1" --jq .sha) == "$GITHUB_SHA" ]] || fail "$1 no longer points at $GITHUB_SHA"
+  local endpoint="git/ref/${1#refs/}" object type sha
+  # Branches and lightweight tags point directly to commits. Peel annotated tags.
+  while true; do
+    object=$(gh api "$repo/$endpoint" --jq '.object | [.type, .sha] | @tsv')
+    read -r type sha <<<"$object"
+    case $type in
+      commit) break ;;
+      tag) endpoint="git/tags/$sha" ;;
+      *) fail "$1 resolves to an unexpected Git object: $type" ;;
+    esac
+  done
+  [[ $sha == "$GITHUB_SHA" ]] || fail "$1 no longer points at $GITHUB_SHA"
 }
 
 check() {
