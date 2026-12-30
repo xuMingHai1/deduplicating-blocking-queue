@@ -5,7 +5,6 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Iterator;
 import java.util.List;
-import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Spliterator;
 import java.util.Spliterators;
@@ -17,6 +16,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * Test-only CHM candidate. Live elements reside in map entries; FIFO links are
@@ -424,39 +424,46 @@ final class ConcurrentHashMapDeduplicatingBlockingQueue<E> extends AbstractQueue
         } finally { fullyUnlock(); }
     }
 
-    private void removeCaptured(Entry<E> captured) {
+    private boolean removeCaptured(Entry<E> captured) {
         fullyLock();
         try {
             removalKey.target = captured;
             Node<E> found;
             try { found = entries.get(removalKey); }
             finally { removalKey.target = null; }
-            if (found == null) return;
+            if (found == null) return false;
             Node<E> previous = head;
             for (Node<E> node = head.next; node != null; node = node.next) {
-                if (node == found) { removeAfter(previous, node); return; }
+                if (node == found) { removeAfter(previous, node); return true; }
                 previous = node;
             }
+            return false;
         } finally { fullyUnlock(); }
     }
 
+    // Iterator.remove cannot report that another thread already removed the entry.
+    @Override public boolean removeIf(Predicate<? super E> filter) {
+        Objects.requireNonNull(filter);
+        boolean changed = false;
+        for (Entry<E> entry : snapshot()) {
+            if (filter.test(entry.element) && removeCaptured(entry)) {
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    @Override public boolean removeAll(Collection<?> source) {
+        return removeIf(source::contains);
+    }
+
+    @Override public boolean retainAll(Collection<?> source) {
+        Objects.requireNonNull(source);
+        return removeIf(element -> !source.contains(element));
+    }
+
     @Override public Iterator<E> iterator() {
-        List<Entry<E>> captured = snapshot();
-        return new Iterator<>() {
-            private int cursor;
-            private Entry<E> last;
-            @Override public boolean hasNext() { return cursor < captured.size(); }
-            @Override public E next() {
-                if (!hasNext()) throw new NoSuchElementException();
-                last = captured.get(cursor++);
-                return last.element;
-            }
-            @Override public void remove() {
-                if (last == null) throw new IllegalStateException();
-                removeCaptured(last);
-                last = null;
-            }
-        };
+        return ReferenceSnapshotIterator.of(snapshot(), entry -> entry.element, this::removeCaptured);
     }
 
     @Override public Spliterator<E> spliterator() {

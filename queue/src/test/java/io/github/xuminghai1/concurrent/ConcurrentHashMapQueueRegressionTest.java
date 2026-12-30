@@ -34,6 +34,60 @@ final class ConcurrentHashMapQueueRegressionTest {
     }
 
     @ParameterizedTest
+    @EnumSource(value = QueueImplementation.class, names = {"LINKED_HASH_MAP", "CONCURRENT_HASH_MAP"})
+    void failedMapPutAfterFactoryLeavesNoFifoEntry(QueueImplementation implementation) {
+        class Key {
+            final int id;
+            RuntimeException failure;
+
+            Key(int id) { this.id = id; }
+            @Override public int hashCode() { return 0; }
+            @Override public boolean equals(Object other) {
+                if (failure != null) throw failure;
+                return other instanceof Key key && id == key.id;
+            }
+        }
+
+        // Exercise short collision chains and tree bins without counting comparisons.
+        for (int count : new int[]{2, 32}) {
+            var subject = implementation.<Key>create(count + 1);
+            var queue = subject.queue();
+            var originals = new ArrayList<Key>();
+            for (int i = 0; i < count; i++) {
+                var original = new Key(i);
+                queue.add(original);
+                originals.add(original);
+            }
+
+            var candidate = new Key(count);
+            var failure = new IllegalStateException("collision during Map.put");
+            assertSame(failure, assertThrows(IllegalStateException.class,
+                    () -> subject.offerOrGet(candidate, key -> {
+                        // Lookup succeeded. Returning the same key bypasses validation
+                        // equality, so the next comparison is inside the map write.
+                        key.failure = failure;
+                        return key;
+                    })));
+            assertEquals(count, queue.size());
+            assertEquals(1, queue.remainingCapacity());
+            var snapshot = queue.iterator();
+            for (Key original : originals) {
+                assertSame(original, snapshot.next());
+                assertSame(original, subject.offerOrGet(new Key(original.id)));
+            }
+            assertFalse(snapshot.hasNext(), "failed insertion leaked into FIFO");
+
+            var retry = new Key(count);
+            assertSame(retry, subject.offerOrGet(retry));
+            assertSame(retry, subject.offerOrGet(new Key(count)));
+            for (Key original : originals) assertSame(original, queue.poll());
+            assertSame(retry, queue.poll());
+            assertTrue(queue.isEmpty());
+            assertEquals(count + 1, queue.remainingCapacity());
+        }
+    }
+
+    @ParameterizedTest
     @EnumSource(QueueImplementation.class)
     void collidingComparableKeysNeverInvokeNaturalOrderingOrLeaveGhosts(QueueImplementation implementation) {
         var subject = implementation.<UnorderedKey>create(64);

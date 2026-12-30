@@ -6,7 +6,6 @@ import java.util.Collection;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Spliterator;
 import java.util.Spliterators;
@@ -16,6 +15,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * Test-only correctness reference: insertion-ordered map, one lock, two conditions.
@@ -39,10 +39,15 @@ final class LinkedHashMapDeduplicatingBlockingQueue<E> extends AbstractQueue<E>
     private static final class Key {
         final Object raw;
         final int hash;
+        boolean admitted; // guarded by the queue lock
         Key(Object raw) { this.raw = raw; this.hash = raw.hashCode(); }
         @Override public int hashCode() { return hash; }
         @Override public boolean equals(Object other) {
-            return other instanceof Key key && (raw == key.raw || raw.equals(key.raw));
+            if (!(other instanceof Key key)) return false;
+            // LinkedHashMap deletion compares the stored key against bucket neighbors.
+            // Two distinct live wrappers already passed the uniqueness check.
+            if (admitted && key.admitted) return this == key;
+            return raw == key.raw || raw.equals(key.raw);
         }
     }
 
@@ -75,6 +80,7 @@ final class LinkedHashMapDeduplicatingBlockingQueue<E> extends AbstractQueue<E>
 
     private void insert(Key key, E element) {
         entries.put(key, new Entry<>(element));
+        key.admitted = true;
         notEmpty.signal();
         // A same-key producer can now finish even when this insertion fills the map.
         notFull.signalAll();
@@ -320,7 +326,7 @@ final class LinkedHashMapDeduplicatingBlockingQueue<E> extends AbstractQueue<E>
         }
     }
 
-    private void removeEntry(Entry<E> captured) {
+    private boolean removeEntry(Entry<E> captured) {
         lock.lock();
         try {
             Iterator<Entry<E>> iterator = entries.values().iterator();
@@ -328,31 +334,38 @@ final class LinkedHashMapDeduplicatingBlockingQueue<E> extends AbstractQueue<E>
                 if (iterator.next() == captured) {
                     iterator.remove();
                     notFull.signalAll();
-                    return;
+                    return true;
                 }
             }
+            return false;
         } finally {
             lock.unlock();
         }
     }
 
+    // Iterator.remove cannot report that another thread already removed the entry.
+    @Override public boolean removeIf(Predicate<? super E> filter) {
+        Objects.requireNonNull(filter);
+        boolean changed = false;
+        for (Entry<E> entry : snapshot()) {
+            if (filter.test(entry.element) && removeEntry(entry)) {
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    @Override public boolean removeAll(Collection<?> source) {
+        return removeIf(source::contains);
+    }
+
+    @Override public boolean retainAll(Collection<?> source) {
+        Objects.requireNonNull(source);
+        return removeIf(element -> !source.contains(element));
+    }
+
     @Override public Iterator<E> iterator() {
-        List<Entry<E>> captured = snapshot();
-        return new Iterator<>() {
-            private int cursor;
-            private Entry<E> last;
-            @Override public boolean hasNext() { return cursor < captured.size(); }
-            @Override public E next() {
-                if (!hasNext()) throw new NoSuchElementException();
-                last = captured.get(cursor++);
-                return last.element;
-            }
-            @Override public void remove() {
-                if (last == null) throw new IllegalStateException();
-                removeEntry(last);
-                last = null;
-            }
-        };
+        return ReferenceSnapshotIterator.of(snapshot(), entry -> entry.element, this::removeEntry);
     }
 
     @Override public Spliterator<E> spliterator() {
