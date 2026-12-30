@@ -509,6 +509,9 @@ public final class DeduplicatingBlockingQueue<E> extends AbstractQueue<E>
                 prepareIndex(snapshot);
                 int slot = find(batchKeys[i], hashes[i], (int) snapshot);
                 if (slot >= 0) {
+                    // Later comparisons need neither the skipped value nor its extracted key.
+                    batch[i] = null;
+                    batchKeys[i] = null;
                     if ((int) snapshot < elements.length) {
                         notFull.signal();
                     }
@@ -520,6 +523,9 @@ public final class DeduplicatingBlockingQueue<E> extends AbstractQueue<E>
                 @SuppressWarnings("unchecked")
                 E element = (E) batch[i];
                 int previousCount = enqueue(element, batchKeys[i], hashes[i], -slot - 1, false);
+                // Consumers may drain this prefix while later keys are still being compared.
+                batch[i] = null;
+                batchKeys[i] = null;
                 inserted++;
                 if (previousCount == 0) {
                     notifyConsumers = true;
@@ -863,9 +869,10 @@ public final class DeduplicatingBlockingQueue<E> extends AbstractQueue<E>
         }
         // Release source locks before callbacks. Keep partial failures in add().
         Object[] snapshot = queue.snapshotElements(true);
-        for (Object element : snapshot) {
+        for (int i = 0; i < snapshot.length; i++) {
             @SuppressWarnings("unchecked")
-            E value = (E) element;
+            E value = (E) snapshot[i];
+            snapshot[i] = null; // Consumers may already drain the published prefix.
             add(value);
         }
         return snapshot.length != 0;
@@ -878,10 +885,13 @@ public final class DeduplicatingBlockingQueue<E> extends AbstractQueue<E>
         }
         // Capture the same FIFO snapshot as iterator(), without removal tickets.
         // Release the source locks before checking each element in this queue.
-        for (Object element : queue.snapshotElements(true)) {
-            if (!contains(element)) {
+        Object[] snapshot = queue.snapshotElements(true);
+        for (int i = 0; i < snapshot.length; i++) {
+            if (!contains(snapshot[i])) {
                 return false;
             }
+            // Later comparisons need only the unvisited part of the source.
+            snapshot[i] = null;
         }
         return true;
     }
@@ -1110,6 +1120,7 @@ public final class DeduplicatingBlockingQueue<E> extends AbstractQueue<E>
                 result.append(", ");
             }
             result.append((String) snapshot[i]);
+            snapshot[i] = null; // Release formatted text before the final String copy.
         }
         return result.append(']').toString();
     }
@@ -1117,10 +1128,12 @@ public final class DeduplicatingBlockingQueue<E> extends AbstractQueue<E>
     @Override
     public void forEach(Consumer<? super E> action) {
         Objects.requireNonNull(action);
-        // Traverse after unlocking. Only removable iterators need insertion tickets.
-        for (Object element : snapshotElements(true)) {
+        // A slow later callback should not keep earlier payloads alive after dequeue.
+        Object[] snapshot = snapshotElements(true);
+        for (int i = 0; i < snapshot.length; i++) {
             @SuppressWarnings("unchecked")
-            E value = (E) element;
+            E value = (E) snapshot[i];
+            snapshot[i] = null;
             action.accept(value);
         }
     }
