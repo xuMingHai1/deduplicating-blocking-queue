@@ -9,7 +9,6 @@ import java.util.Iterator;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Spliterator;
-import java.util.Spliterators;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -1178,8 +1177,68 @@ public final class DeduplicatingBlockingQueue<E> extends AbstractQueue<E>
     @Override
     public Spliterator<E> spliterator() {
         // Do not advertise DISTINCT: admission keys may differ for equal elements.
-        return Spliterators.spliterator(snapshotElements(true),
-                Spliterator.ORDERED | Spliterator.NONNULL);
+        Object[] snapshot = snapshotElements(true);
+        return new SnapshotSpliterator<>(snapshot, 0, snapshot.length);
+    }
+
+    // Splits own disjoint ranges. A retained split must not pin values already
+    // visited by another split, or the whole array once its own range is spent.
+    private static final class SnapshotSpliterator<T> implements Spliterator<T> {
+        private Object[] array;
+        private int cursor;
+        private final int fence;
+
+        private SnapshotSpliterator(Object[] array, int cursor, int fence) {
+            this.array = array;
+            this.cursor = cursor;
+            this.fence = fence;
+        }
+
+        @Override public int characteristics() {
+            return ORDERED | NONNULL | SIZED | SUBSIZED;
+        }
+
+        @Override public long estimateSize() { return fence - cursor; }
+
+        @Override public Spliterator<T> trySplit() {
+            int mid = (cursor + fence) >>> 1;
+            if (mid == cursor) return null;
+            var prefix = new SnapshotSpliterator<T>(array, cursor, mid);
+            cursor = mid;
+            return prefix;
+        }
+
+        @Override @SuppressWarnings("unchecked")
+        public boolean tryAdvance(Consumer<? super T> action) {
+            Objects.requireNonNull(action);
+            if (cursor == fence) return false;
+            T value = (T) array[cursor];
+            array[cursor++] = null;
+            if (cursor == fence) array = null;
+            action.accept(value);
+            return true;
+        }
+
+        @Override @SuppressWarnings("unchecked")
+        public void forEachRemaining(Consumer<? super T> action) {
+            Objects.requireNonNull(action);
+            if (cursor == fence) return;
+            // Match the JDK array traversal: claim the range before callbacks,
+            // even if an action throws or reenters this traversal.
+            Object[] values = array;
+            int i = cursor;
+            cursor = fence;
+            array = null;
+            try {
+                while (i < fence) {
+                    T value = (T) values[i];
+                    values[i++] = null;
+                    action.accept(value);
+                }
+            } finally {
+                if (i < fence) Arrays.fill(values, i, fence, null);
+            }
+        }
     }
 
     @Override

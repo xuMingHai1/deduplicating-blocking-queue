@@ -21,6 +21,55 @@ final class DeduplicatingBlockingQueueSpliteratorTest {
     }
 
     @Test
+    void consumedSlotsAndSpentSplitsReleaseReferences() throws Exception {
+        var queue = new DeduplicatingBlockingQueue<Object>(4);
+        Object a = new Object(), b = new Object(), c = new Object(), d = new Object();
+        queue.addAll(List.of(a, b, c, d));
+        var suffix = queue.spliterator();
+        var prefix = suffix.trySplit();
+        assertNotNull(prefix);
+        queue.clear();
+        var array = suffix.getClass().getDeclaredField("array");
+        array.setAccessible(true);
+        Object[] snapshot = (Object[]) array.get(suffix);
+        assertThrows(NullPointerException.class, () -> prefix.tryAdvance(null));
+        assertTrue(prefix.tryAdvance(item -> assertSame(a, item)));
+        assertNull(snapshot[0]);
+        assertSame(b, snapshot[1]);
+        var failure = new IllegalStateException();
+        assertSame(failure, assertThrows(IllegalStateException.class,
+                () -> prefix.tryAdvance(item -> { throw failure; })));
+        assertNull(array.get(prefix));
+        assertNull(snapshot[1]);
+        assertThrows(NullPointerException.class, () -> suffix.forEachRemaining(null));
+        assertEquals(List.of(c, d), StreamSupport.stream(suffix, false).toList());
+        assertNull(array.get(suffix));
+        assertArrayEquals(new Object[4], snapshot);
+    }
+
+    @Test
+    void failingBulkTraversalReleasesOnlyItsOwnRange() throws Exception {
+        var queue = new DeduplicatingBlockingQueue<Integer>(4);
+        queue.addAll(List.of(1, 2, 3, 4));
+        var suffix = queue.spliterator();
+        var prefix = suffix.trySplit();
+        assertNotNull(prefix);
+        var array = suffix.getClass().getDeclaredField("array");
+        array.setAccessible(true);
+        Object[] snapshot = (Object[]) array.get(suffix);
+        var failure = new IllegalArgumentException();
+        assertSame(failure, assertThrows(IllegalArgumentException.class,
+                () -> suffix.forEachRemaining(item -> {
+                    assertEquals(3, item);
+                    throw failure;
+                })));
+        assertEquals(0, suffix.estimateSize());
+        assertArrayEquals(new Object[]{1, 2, null, null}, snapshot);
+        assertNull(array.get(suffix));
+        assertEquals(List.of(1, 2), StreamSupport.stream(prefix, false).toList());
+    }
+
+    @Test
     void capturedTraversalPreservesFifoIdentityAcrossQueueChanges() {
         var queue = new DeduplicatingBlockingQueue<Element>(3, Element::key);
         var first = new Element(1, "equal");
