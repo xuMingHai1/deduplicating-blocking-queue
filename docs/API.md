@@ -16,7 +16,9 @@
 
 本次新增说明：带超时 `offer/poll` 的 timeout 不是方法调用耗时的硬上限。当前实现与 Java 21 LinkedBlockingQueue 一样，先可中断地获取对应端锁，再预算条件等待；条件等待结束后必须重新获取锁并检查队列状态。因此即使条件等待已超时，在重新获锁前容量或元素变为可用，仍可能成功。初始获锁排队期间可响应中断，抛出的 InterruptedException 清除中断标记；不要据此推导所有 signal/interrupt 竞争都必然抛异常。
 
-`add(e)` 继承 AbstractQueue：offer 返回 false 时抛 IllegalStateException，包括重复项。`addAll` 不是原子批量插入，可能部分成功后抛出异常。没有批量插入的事务保证。
+`add(e)` 继承 AbstractQueue。重复或容量已满时，`offer` 返回 false，`add` 抛 IllegalStateException。
+
+`addAll(source)` 按顺序逐项调用 `add`。遇到重复、容量已满、关闭或回调异常时停止并抛出相应异常，已插入的前缀不会回滚。以自身为来源会抛 IllegalArgumentException。其他空来源返回 false，即使目标已关闭也一样。若希望跳过重复项并在容量不足时返回新增数量，请用 `offerAll`。
 
 `offerAll(collection)` 按源集合顺序尝试入队，不等待容量。先复制集合并计算全部 key 和哈希，准备阶段失败时本次调用不会插入任何元素。随后逐项跳过仍在排队的 key，遇到第一个放不下的新 key 就停止。锁内 `equals` 抛异常时，已发布的前缀仍然有效。即使来源为空也会检查插入是否已关闭。
 
@@ -30,9 +32,11 @@
 
 `contains/remove(Object)` 用探针的 `equals(queuedElement)` 查找，不按 key 提取器查找。不同 key 的相等元素可以同时排队，单次 remove 仅删除 FIFO 顺序中的第一项匹配；同 key 但元素不相等的探针不会匹配。两者在 equals 抛异常时释放两端锁，不删除排队元素。`remove` 和 `clear` 获取两端锁。队头删除直接推进游标并回收。中间删除修复探测链后，原地移动较短一侧。查找和探测链修复最坏仍需线性时间。
 
-`removeAll/retainAll` 继承 AbstractCollection，按参数集合的 `contains(element)` 判断成员，不按本队列的去重 key 判断。使用采用 equals 成员语义的集合（如 List/HashSet）时，同 key 但元素不相等的探针不会匹配已有代表，而不同 key 的两个相等元素都可匹配。若参数集合采用比较器等其他成员语义，则以该集合的 contains 为准。
+当来源是另一个 DeduplicatingBlockingQueue 时，`addAll` 和 `containsAll` 先捕获来源的 FIFO 快照，释放来源锁后再逐项调用目标的 `add` 或 `contains`。来源随后被清空也不会缩短快照。目标可在各项操作之间变化，因此 `containsAll` 返回 true 不保证所有元素曾同时存在于目标中。
 
-`removeAll/retainAll/removeIf` 通过快照迭代器逐项删除，不保证整个批次原子执行。成员检查或 predicate 中途抛异常时，先前成功删除的项不会回滚，其容量和 key 已释放；剩余项保持 FIFO。并发新入队不保证被本次快照访问；删除仍只针对快照捕获的那次入队。回调可能收到已经出队或被 clear 移除的旧元素；同一对象随后再次入队，也不会被旧快照删除。因此不能用一次批量删除确认并发队列已清空。逐项删除可能反复查找和移动元素，整批最坏耗时仍可达平方级。
+`removeAll/retainAll` 按参数集合的 `contains(element)` 判断成员，不按本队列的去重 key 判断。使用采用 equals 成员语义的集合（如 List/HashSet）时，同 key 但元素不相等的探针不会匹配已有代表，而不同 key 的两个相等元素都可匹配。若参数集合采用比较器等其他成员语义，则以该集合的 contains 为准。
+
+`removeAll` 对识别出的 JDK 不可变空列表或空集直接返回 false。除此之外，`removeAll/retainAll/removeIf` 通过快照迭代器逐项删除，不保证整个批次原子执行。成员检查或 predicate 中途抛异常时，先前成功删除的项不会回滚，其容量和 key 已释放；剩余项保持 FIFO。并发新入队不保证被本次快照访问；删除仍只针对快照捕获的那次入队。回调可能收到已经出队或被 clear 移除的旧元素；同一对象随后再次入队，也不会被旧快照删除。这三个方法仅在本次调用实际删除了至少一次入队记录时返回 true。若所有匹配项在删除前都已被其他线程取走或清空，则返回 false。不能用一次批量删除确认并发队列已清空。逐项删除可能反复查找和移动元素，整批最坏耗时仍可达平方级。
 
 `toArray()` 返回独立的 FIFO 快照。`toArray(T[])` 复用足够长的目标数组，有余量时把首个多余位置设为 `null`。`forEach` 在释放两把锁后调用传入的操作。遍历中队列发生变化时，已经捕获的快照保持不变。
 

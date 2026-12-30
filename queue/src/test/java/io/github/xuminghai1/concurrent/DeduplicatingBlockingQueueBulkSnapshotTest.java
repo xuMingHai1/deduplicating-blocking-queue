@@ -1,16 +1,20 @@
 package io.github.xuminghai1.concurrent;
 
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.AbstractCollection;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Iterator;
 import java.util.List;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -25,31 +29,38 @@ final class DeduplicatingBlockingQueueBulkSnapshotTest {
     private record Element(int key, String value) { }
     private enum BulkRemoval { REMOVE_ALL, RETAIN_ALL, REMOVE_IF }
 
-    @ParameterizedTest
-    @EnumSource(BulkRemoval.class)
-    void consumptionAndReinsertionDuringCallbackPreserveNewInsertion(BulkRemoval operation)
-            throws Exception {
-        checkSnapshotRemoval(operation, false);
+    private static Stream<Arguments> operations() {
+        return Arrays.stream(QueueImplementation.values()).flatMap(implementation ->
+                Arrays.stream(BulkRemoval.values()).map(operation -> Arguments.of(implementation, operation)));
     }
 
     @ParameterizedTest
-    @EnumSource(BulkRemoval.class)
-    void clearAndReinsertionDuringCallbackPreserveNewInsertion(BulkRemoval operation)
+    @MethodSource("operations")
+    void consumptionAndReinsertionDuringCallbackPreserveNewInsertion(
+            QueueImplementation implementation, BulkRemoval operation)
             throws Exception {
-        checkSnapshotRemoval(operation, true);
+        checkSnapshotRemoval(implementation, operation, false);
     }
 
-    private static void checkSnapshotRemoval(BulkRemoval operation, boolean clear) throws Exception {
-        var queue = new DeduplicatingBlockingQueue<Element>(3, Element::key);
+    @ParameterizedTest
+    @MethodSource("operations")
+    void clearAndReinsertionDuringCallbackPreserveNewInsertion(
+            QueueImplementation implementation, BulkRemoval operation)
+            throws Exception {
+        checkSnapshotRemoval(implementation, operation, true);
+    }
+
+    private static void checkSnapshotRemoval(QueueImplementation implementation,
+                                             BulkRemoval operation, boolean clear) throws Exception {
+        var subject = implementation.create(3, Element::key);
+        var queue = subject.queue();
         Element first = new Element(1, "captured and reinserted");
         Element second = new Element(2, "captured tail");
         Element added = new Element(3, "outside snapshot");
         queue.addAll(List.of(first, second));
         var gate = new CallbackGate();
-        var bulkResult = new FutureTask<Void>(() -> {
-            removeSnapshot(queue, operation, List.of(first, second), gate);
-            return null;
-        });
+        var bulkResult = new FutureTask<Boolean>(() ->
+                removeSnapshot(queue, operation, List.of(first, second), gate));
         var changeResult = new FutureTask<Void>(() -> {
             if (clear) {
                 queue.clear();
@@ -71,15 +82,16 @@ final class DeduplicatingBlockingQueueBulkSnapshotTest {
             // The callback remains paused: other threads must be able to change the queue.
             changeResult.get(BOUND_SECONDS, TimeUnit.SECONDS);
             gate.resume.countDown();
-            bulkResult.get(BOUND_SECONDS, TimeUnit.SECONDS);
+            assertEquals(!clear, bulkResult.get(BOUND_SECONDS, TimeUnit.SECONDS),
+                    "only a live removal by this operation counts as a change");
 
             // Both captured elements are visited even if clear removed them meanwhile.
             // A still-queued second insertion is removed; the new first insertion survives.
             assertIdentities(List.of(first, second), gate.visited);
             assertContents(queue, List.of(first, added));
             assertEquals(1, queue.remainingCapacity());
-            assertSame(first, queue.offerOrGet(new Element(1, "lookup")));
-            assertSame(added, queue.offerOrGet(new Element(3, "lookup")));
+            assertSame(first, subject.offerOrGet(new Element(1, "lookup")));
+            assertSame(added, subject.offerOrGet(new Element(3, "lookup")));
             assertTrue(queue.offer(second), "the removed tail key must be reusable immediately");
             assertEquals(0, queue.remainingCapacity());
             assertSame(first, queue.poll());
@@ -97,11 +109,11 @@ final class DeduplicatingBlockingQueueBulkSnapshotTest {
         }
     }
 
-    private static void removeSnapshot(DeduplicatingBlockingQueue<Element> queue,
+    private static boolean removeSnapshot(BlockingQueue<Element> queue,
                                        BulkRemoval operation, List<Element> captured,
                                        CallbackGate gate) {
         if (operation == BulkRemoval.REMOVE_IF) {
-            queue.removeIf(element -> {
+            return queue.removeIf(element -> {
                 gate.visit(element);
                 return true;
             });
@@ -116,12 +128,11 @@ final class DeduplicatingBlockingQueueBulkSnapshotTest {
                 }
             };
             if (operation == BulkRemoval.REMOVE_ALL) {
-                queue.removeAll(membership);
+                return queue.removeAll(membership);
             } else {
-                queue.retainAll(membership);
+                return queue.retainAll(membership);
             }
         }
-        // Under concurrent removal, the inherited boolean is not a removal count.
     }
 
     private static final class CallbackGate {

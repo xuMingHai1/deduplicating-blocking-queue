@@ -1,6 +1,8 @@
 package io.github.xuminghai1.concurrent;
 
 import java.util.List;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -22,7 +24,10 @@ class ContainsAllTest {
         var target = new DeduplicatingBlockingQueue<Object>(2);
         Object first = new Object() {
             @Override public boolean equals(Object other) {
-                source.clear();
+                // A same-thread clear could reenter both source locks.
+                var clear = new FutureTask<Void>(source::clear, null);
+                Thread.startVirtualThread(clear);
+                assertDoesNotThrow(() -> { clear.get(5, TimeUnit.SECONDS); });
                 return this == other;
             }
             @Override public int hashCode() { return 1; }

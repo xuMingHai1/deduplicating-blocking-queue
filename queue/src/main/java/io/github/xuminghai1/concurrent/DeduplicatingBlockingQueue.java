@@ -18,6 +18,7 @@ import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * Java 21 bounded FIFO queue with queued-only equals/hashCode deduplication.
@@ -1042,7 +1043,30 @@ public final class DeduplicatingBlockingQueue<E> extends AbstractQueue<E>
                 || c == java.util.List.of() || c == java.util.Set.of()) {
             return false;
         }
-        return super.removeAll(c);
+        return removeIf(c::contains);
+    }
+
+    @Override
+    public boolean retainAll(Collection<?> c) {
+        Objects.requireNonNull(c);
+        return removeIf(element -> !c.contains(element));
+    }
+
+    @Override
+    public boolean removeIf(Predicate<? super E> filter) {
+        Objects.requireNonNull(filter);
+        RemovalIterator<E> it = snapshotIteratorOrNull();
+        if (it == null) {
+            return false;
+        }
+        // A concurrent consumer may have removed every matching insertion.
+        boolean changed = false;
+        while (it.hasNext()) {
+            if (filter.test(it.next()) && it.removeIfPresent()) {
+                changed = true;
+            }
+        }
+        return changed;
     }
 
     @Override
@@ -1160,13 +1184,18 @@ public final class DeduplicatingBlockingQueue<E> extends AbstractQueue<E>
 
     @Override
     public Iterator<E> iterator() {
+        RemovalIterator<E> it = snapshotIteratorOrNull();
+        return it == null ? Collections.emptyIterator() : it;
+    }
+
+    private RemovalIterator<E> snapshotIteratorOrNull() {
         Object[] snapshot;
         long[] snapshotTickets;
         fullyLock();
         try {
             int size = (int) state.get();
             if (size == 0) {
-                return Collections.emptyIterator();
+                return null;
             }
             snapshot = new Object[size];
             snapshotTickets = new long[snapshot.length];
@@ -1178,33 +1207,61 @@ public final class DeduplicatingBlockingQueue<E> extends AbstractQueue<E>
         } finally {
             fullyUnlock();
         }
-        return new Iterator<>() {
-            private int cursor;
-            private E last;
-            private int rankOffset;
-            private boolean canRemove;
-            @Override public boolean hasNext() { return cursor < snapshot.length; }
-            @SuppressWarnings("unchecked")
-            @Override public E next() {
-                if (!hasNext()) {
-                    throw new NoSuchElementException();
-                }
-                last = (E) snapshot[cursor++];
-                canRemove = true;
-                return last;
+        return new RemovalIterator<>(this, snapshot, snapshotTickets);
+    }
+
+    // Static so a spent iterator need not retain the queue or its future contents.
+    private static final class RemovalIterator<T> implements Iterator<T> {
+        private DeduplicatingBlockingQueue<T> queue;
+        private Object[] snapshot;
+        private long[] snapshotTickets;
+        private int cursor;
+        private int rankOffset;
+        private T last;
+        private long lastTicket;
+
+        private RemovalIterator(DeduplicatingBlockingQueue<T> queue, Object[] snapshot, long[] tickets) {
+            this.queue = queue;
+            this.snapshot = snapshot;
+            this.snapshotTickets = tickets;
+        }
+
+        @Override public boolean hasNext() { return snapshot != null; }
+
+        @SuppressWarnings("unchecked")
+        @Override public T next() {
+            if (!hasNext()) {
+                throw new NoSuchElementException();
             }
-            @Override public void remove() {
-                if (!canRemove) {
-                    throw new IllegalStateException();
-                }
-                int index = cursor - 1;
-                int rank = removeMatching(last, true, snapshotTickets[index], index - rankOffset);
-                if (rank >= 0) {
-                    // The next snapshot element now occupies this rank unless others intervene.
-                    rankOffset = cursor - rank;
-                }
-                canRemove = false;
+            last = (T) snapshot[cursor];
+            lastTicket = snapshotTickets[cursor];
+            snapshot[cursor++] = null;
+            if (cursor == snapshot.length) {
+                // The final remove still needs the queue, last element and ticket.
+                snapshot = null;
+                snapshotTickets = null;
             }
-        };
+            return last;
+        }
+
+        @Override public void remove() {
+            removeIfPresent();
+        }
+
+        private boolean removeIfPresent() {
+            if (last == null) {
+                throw new IllegalStateException();
+            }
+            int rank = queue.removeMatching(last, true, lastTicket, cursor - 1 - rankOffset);
+            if (rank >= 0) {
+                // The next snapshot element now occupies this rank unless others intervene.
+                rankOffset = cursor - rank;
+            }
+            last = null;
+            if (!hasNext()) {
+                queue = null;
+            }
+            return rank >= 0;
+        }
     }
 }
