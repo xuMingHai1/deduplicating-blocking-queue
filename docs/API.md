@@ -62,13 +62,19 @@
 
 `examples` 提供固定 Java 21 虚拟工作线程适配器：
 
-- submit 和 submitLazy 都按原始 Runnable 的 equals/hashCode 去重；相等的排队任务返回同一个 Future。
+- submit 和 submitLazy 都按原始 Runnable 的 equals/hashCode 去重；相等的排队任务返回同一个 Future。该对象支持取消、等待和查询结果，不实现 Runnable，调用者不能通过它提前执行排队任务。
 - submit 在锁外创建包装；submitLazy 仅在新 key 时创建 Future。两者可混用。
 - 新 key 遇满队列抛拒绝异常；已有 key 在满队列仍可返回原 Future。
 - 取消的排队 Future 继续作为代表，直到出队；共享取消会影响所有持有者。
 - shutdown 接受已入队工作排空；shutdownNow 尝试中断工作线程并取消被排出的 Future。close 仅发起 shutdown。
-- 虚拟线程不维持 JVM 存活；退出程序前必须等待 Future 或 awaitTermination。
+- 虚拟线程不维持 JVM 存活。若要在退出前等工作线程全部结束，先调用 `shutdown()` 或 `close()`，再确认 `awaitTermination` 返回 `true`。Future 已取消时，任务仍可能在运行。
 
-本次新增说明：submit/submitLazy 的接受边界是队列入队或命中已有代表的时刻，方法返回可晚于 shutdown/shutdownNow。关闭前已入队的 lazy 提交仍返回原规范 Future；若它已被 shutdownNow 排出，该 Future 返回时已经取消。关闭后，两种入口均拒绝新 key 和重复 key。shutdownNow 返回被排出任务最初的 Runnable（包括此前已取消但仍排队的任务），不会用重复提交的对象替换它；只尝试中断运行中的任务，不自动取消其 Future，也不保证它已结束。相关定向历史与验证限制见 [lazy 关闭回归证据](baselines/2026-11-06-lazy-shutdown/README.md)。
+本次新增说明：submit/submitLazy 的接受边界是队列入队或命中已有代表的时刻，方法返回可晚于 shutdown/shutdownNow。关闭前已入队的 lazy 提交仍返回原规范 Future。关闭后，两种入口均拒绝新 key 和重复 key。
+
+`shutdownNow()` 先排出等待中的任务，再逐个取消其 Future。若 `submit` 或 `submitLazy` 在这两步之间返回，调用者拿到的共享 Future 可能尚未取消。该次 `shutdownNow()` 正常返回时，它排出的所有任务的 Future 均已取消。
+
+`awaitTermination` 返回 `true` 或 `isTerminated()` 为 `true` 只说明工作线程已全部结束。此时另一个线程可能仍在执行 `shutdownNow()`，队列虽已清空，被排出的 Future 却可能尚未完成。若还要确认这些 Future 已取消，须等排出它们的那次 `shutdownNow()` 正常返回，或逐个确认 `isCancelled()`。
+
+`shutdownNow()` 返回被排出任务最初的 Runnable（包括此前已取消但仍排队的任务），不会用重复提交的对象替换它；只尝试中断运行中的任务，不自动取消其 Future，也不保证它已结束。相关定向历史与验证限制见 [lazy 关闭回归证据](baselines/2026-11-06-lazy-shutdown/README.md)。
 
 不能把本队列直接塞入任意 ThreadPoolExecutor 并期待其标准 submit 自动共享 Future。标准 submit 会创建不同 FutureTask，execute 可能绕过队列，offer(false) 也可能触发增加工作线程或拒绝。需要共享 Future 时使用适配入口。

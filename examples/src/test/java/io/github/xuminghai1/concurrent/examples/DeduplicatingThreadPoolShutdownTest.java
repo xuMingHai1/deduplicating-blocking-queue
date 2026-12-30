@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
@@ -17,13 +18,49 @@ import java.util.concurrent.locks.ReentrantLock;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** Directed adapter histories; the private lock is held only to delay admission's return. */
+/** Directed adapter histories; the private lock is held only to control admission timing. */
 final class DeduplicatingThreadPoolShutdownTest {
     private static final long TIMEOUT_SECONDS = 5;
+
+    @Test
+    void shutdownNowAfterOrderlyShutdownDrainsOnlyTheQueuedEqualTask() throws Exception {
+        var pool = new DeduplicatingThreadPool(1, 1);
+        var gate = new WorkerGate();
+        var active = new KeyedTask(1, gate);
+        var pending = new KeyedTask(1, () -> { throw new AssertionError("drained task ran"); });
+        try {
+            var running = pool.submit(active);
+            await(gate.started);
+            var queued = pool.submitLazy(pending);
+            assertSame(queued, pool.submit(active));
+
+            pool.shutdown();
+            assertEquals(1, pool.queuedTaskCount());
+            assertFalse(queued.isDone());
+            assertThrows(RejectedExecutionException.class, () -> pool.submitLazy(active));
+
+            var drained = pool.shutdownNow();
+            assertEquals(1, drained.size());
+            assertSame(pending, drained.getFirst());
+            assertCancelled(queued);
+            await(gate.interrupted);
+            assertFalse(running.isDone());
+            assertEquals(0, pool.queuedTaskCount());
+            gate.release.countDown();
+            running.get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            assertTrue(pool.awaitTermination(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            assertTrue(pool.shutdownNow().isEmpty());
+        } finally {
+            gate.release.countDown();
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        }
+    }
 
     @Test
     void orderlyShutdownPreservesLazyAdmissionThatHasNotReturned() throws Exception {
@@ -33,6 +70,71 @@ final class DeduplicatingThreadPoolShutdownTest {
     @Test
     void shutdownNowCancelsSharedLazyFutureBeforeAdmissionReturns() throws Exception {
         checkPublishedAdmission(true);
+    }
+
+    @Test
+    void shutdownRejectsSubmissionsStillWaitingForAdmission() throws Exception {
+        for (boolean lazy : List.of(false, true)) {
+            for (boolean immediate : List.of(false, true)) {
+                for (boolean duplicate : List.of(false, true)) {
+                    checkPendingAdmission(lazy, immediate, duplicate);
+                }
+            }
+        }
+    }
+
+    private static void checkPendingAdmission(boolean lazy, boolean immediate, boolean duplicate)
+            throws Exception {
+        var pool = new DeduplicatingThreadPool(1, 2);
+        var gate = new WorkerGate();
+        var order = new ArrayList<Integer>();
+        var first = new KeyedTask(1, () -> order.add(1));
+        var pending = new KeyedTask(duplicate ? 1 : 2, () -> order.add(2));
+        var admission = new FutureTask<>(() -> lazy ? pool.submitLazy(pending) : pool.submit(pending));
+        Thread submitter = Thread.ofPlatform().daemon().unstarted(admission);
+        try {
+            Future<Void> running = pool.submit(gate);
+            await(gate.started);
+            Future<Void> canonical = pool.submit(first);
+            Object queue = field(pool, "queue", DeduplicatingBlockingQueue.class);
+            ReentrantLock putLock = field(queue, "putLock", ReentrantLock.class);
+            // Leave one slot free so capacity cannot explain rejection. Shutdown
+            // reenters this lock before the blocked submitter can check the key.
+            assertTrue(putLock.tryLock(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            try {
+                submitter.start();
+                awaitLockWaiter(putLock, submitter);
+                if (immediate) {
+                    var drained = pool.shutdownNow();
+                    assertEquals(1, drained.size());
+                    assertSame(first, drained.getFirst());
+                    assertCancelled(canonical);
+                } else {
+                    pool.shutdown();
+                }
+            } finally {
+                putLock.unlock();
+            }
+            var failure = assertThrows(ExecutionException.class,
+                    () -> admission.get(TIMEOUT_SECONDS, TimeUnit.SECONDS),
+                    "lazy=" + lazy + ", immediate=" + immediate + ", duplicate=" + duplicate);
+            assertInstanceOf(RejectedExecutionException.class, failure.getCause());
+            assertEquals(immediate ? 0 : 1, pool.queuedTaskCount());
+            gate.release.countDown();
+            running.get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            if (!immediate) {
+                canonical.get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            }
+            assertTrue(pool.awaitTermination(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            assertEquals(immediate ? List.of() : List.of(1), order);
+        } finally {
+            gate.release.countDown();
+            submitter.interrupt();
+            submitter.join(TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS));
+            pool.shutdownNow();
+            assertFalse(submitter.isAlive(), "submission thread leaked");
+            assertTrue(pool.awaitTermination(TIMEOUT_SECONDS, TimeUnit.SECONDS), "worker leaked");
+        }
     }
 
     private static void checkPublishedAdmission(boolean immediate) throws Exception {
@@ -177,8 +279,8 @@ final class DeduplicatingThreadPoolShutdownTest {
     private static void awaitLockWaiter(ReentrantLock lock, Thread thread) {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(TIMEOUT_SECONDS);
         while (!lock.hasQueuedThread(thread)) {
-            assertTrue(thread.isAlive(), "submission exited before reaching notification");
-            assertTrue(System.nanoTime() < deadline, "submission did not reach notification");
+            assertTrue(thread.isAlive(), "submission exited before waiting on the lock");
+            assertTrue(System.nanoTime() < deadline, "submission did not wait on the lock");
             LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
         }
     }

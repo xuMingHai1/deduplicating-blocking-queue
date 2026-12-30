@@ -5,11 +5,13 @@ import io.github.xuminghai1.concurrent.DeduplicatingBlockingQueue;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * Java 21 fixed virtual-worker adapter for DeduplicatingBlockingQueue.
@@ -54,7 +56,7 @@ public final class DeduplicatingThreadPool implements AutoCloseable {
         if (task == null) {
             throw new RejectedExecutionException("Queue is full");
         }
-        return task;
+        return task.future;
     }
 
     /** Alternative for duplicate-heavy traffic: allocate only after a key miss. */
@@ -64,7 +66,7 @@ public final class DeduplicatingThreadPool implements AutoCloseable {
         if (task == null) {
             throw new RejectedExecutionException("Queue is full");
         }
-        return task;
+        return task.future;
     }
 
     public void shutdown() {
@@ -97,7 +99,35 @@ public final class DeduplicatingThreadPool implements AutoCloseable {
     /** Starts orderly shutdown; does not wait. Use awaitTermination when needed. */
     @Override public void close() { shutdown(); }
 
+    // Exposing Task itself would let a caller run it before dequeue and clear original.
+    private static final class SharedFuture implements Future<Void> {
+        private final Task task;
+
+        private SharedFuture(Task task) {
+            this.task = task;
+        }
+
+        @Override public boolean cancel(boolean interrupt) { return task.cancel(interrupt); }
+        @Override public boolean isCancelled() { return task.isCancelled(); }
+        @Override public boolean isDone() { return task.isDone(); }
+        @Override public State state() { return task.state(); }
+        @Override public Void resultNow() { return task.resultNow(); }
+        @Override public Throwable exceptionNow() { return task.exceptionNow(); }
+
+        @Override
+        public Void get() throws InterruptedException, ExecutionException {
+            return task.get();
+        }
+
+        @Override
+        public Void get(long timeout, TimeUnit unit)
+                throws InterruptedException, ExecutionException, TimeoutException {
+            return task.get(timeout, unit);
+        }
+    }
+
     private static final class Task extends FutureTask<Void> {
+        private final Future<Void> future = new SharedFuture(this);
         private Runnable original;
 
         private Task(Runnable original) {

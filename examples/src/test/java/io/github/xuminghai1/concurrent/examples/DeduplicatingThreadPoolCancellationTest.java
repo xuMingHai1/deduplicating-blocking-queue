@@ -21,6 +21,36 @@ final class DeduplicatingThreadPoolCancellationTest {
         }
     }
 
+    @Test
+    void sharedFutureCannotRunOrDetachPendingTask() throws Exception {
+        for (boolean lazy : new boolean[]{false, true}) {
+            var pool = new DeduplicatingThreadPool(1, 1);
+            var gate = new Gate();
+            var runs = new AtomicInteger();
+            var original = new Keyed(7, runs::incrementAndGet);
+            try {
+                pool.submit(gate);
+                assertTrue(gate.started.await(5, TimeUnit.SECONDS));
+                var pending = submit(pool, lazy, original);
+                var duplicate = submit(pool, !lazy, new Keyed(7, () -> fail("duplicate ran")));
+                assertSame(pending, duplicate);
+                if (duplicate instanceof Runnable executable) {
+                    executable.run();
+                }
+                var drained = pool.shutdownNow();
+                assertEquals(1, drained.size());
+                assertSame(original, drained.getFirst());
+                assertEquals(0, runs.get());
+                assertTrue(pending.isCancelled());
+                assertFalse(duplicate instanceof Runnable);
+            } finally {
+                gate.release.countDown();
+                pool.shutdownNow();
+                assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS));
+            }
+        }
+    }
+
     private static void checkReentry(boolean lazy, boolean interrupt) throws Exception {
         var pool = new DeduplicatingThreadPool(1, 2);
         var before = new Gate();
