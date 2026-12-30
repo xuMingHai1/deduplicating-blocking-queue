@@ -36,8 +36,8 @@ CHM 正常查重/入队可与出队重叠；工厂仍串行运行在生产锁内
 | DeduplicatingBlockingQueueTest | 每实现 1,500 组普通并发历史及 900 组工厂/关闭历史，由独立 List 模型判断 |
 | DeduplicatingBlockingQueueInsertionCallbackTest | 三实现提取器/hashCode/equals 失败、锁释放与恢复 |
 | DeduplicatingBlockingQueueDrainTargetTest | 三实现及裸 LBQ 的目标集合副作用语义 |
-| DeduplicatingBlockingQueueDrainHistoryTest | ARRAY 和 CHM 各 900 组 drain/插入/关闭等交错；原有两阶段独立模型保留 |
-| ConcurrentHashMapQueueRegressionTest | 12 次 invocation：Comparable 树化、两端回调重叠、查重/出队竞态、满容量重试、延迟物理删除同 key 重入、无业务回调删除、序号回绕及旧迭代器 |
+| DeduplicatingBlockingQueueDrainHistoryTest | ARRAY 和 CHM 各 900 组 drain/插入/关闭等交错；目标先写后抛异常的定向历史，用首次 add 和抛错时序约束前缀选择与移除发布，核对失败项及重入队对象身份 |
+| ConcurrentHashMapQueueRegressionTest | 工厂成功后 Map 插入失败时的 FIFO 一致性、Comparable 树化、两端回调重叠、查重/出队竞态、满容量重试、延迟物理删除同 key 重入、无业务回调删除、序号回绕及旧迭代器 |
 
 测试比较返回值、异常类型、工厂次数、FIFO、对象身份、size、remainingCapacity 与关闭状态。并发测试分别检查合法历史和进展，不要求各实现恰好选择相同调度。原生产实现的发布、工厂、超时、回收测试均保留。
 

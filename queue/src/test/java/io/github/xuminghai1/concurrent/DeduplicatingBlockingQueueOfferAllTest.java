@@ -68,6 +68,32 @@ final class DeduplicatingBlockingQueueOfferAllTest {
     }
 
     @Test
+    void hashFailureDoesNotPublishEvenBeyondCapacityCutoff() {
+        var failure = new IllegalStateException("hash failure");
+        Object brokenKey = new Object() {
+            @Override public int hashCode() { throw failure; }
+        };
+        Item existing = new Item(1, 1);
+        Item prefix = new Item(2, 2);
+        Item overflow = new Item(3, 3);
+        Item failing = new Item(-1, 4);
+        for (int capacity : List.of(4, 2)) {
+            var queue = new DeduplicatingBlockingQueue<Item>(capacity,
+                    item -> item == failing ? brokenKey : item.key());
+            assertTrue(queue.offer(existing));
+
+            assertSame(failure, assertThrows(IllegalStateException.class,
+                    () -> queue.offerAll(List.of(prefix, overflow, failing))));
+            assertEquals(capacity - 1, queue.remainingCapacity());
+            assertSame(existing, queue.offerOrGet(new Item(1, 5)));
+            assertEquals(1, queue.offerAll(List.of(prefix)));
+            assertSame(existing, queue.poll());
+            assertSame(prefix, queue.poll());
+            assertTrue(queue.isEmpty());
+        }
+    }
+
+    @Test
     void sameKeyWithinBatchKeepsFirstObjectAndReturnsOneInsertion() {
         var queue = new DeduplicatingBlockingQueue<Item>(3, Item::key);
         Item first = new Item(7, 1);

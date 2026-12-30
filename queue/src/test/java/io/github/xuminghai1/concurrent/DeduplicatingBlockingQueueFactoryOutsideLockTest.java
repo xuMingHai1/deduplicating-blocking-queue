@@ -1,6 +1,9 @@
 package io.github.xuminghai1.concurrent;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -20,6 +23,45 @@ final class DeduplicatingBlockingQueueFactoryOutsideLockTest {
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             throw new AssertionError(interrupted);
+        }
+    }
+
+    @Test
+    void fullQueueDoesNotMaskEqualityFailureDuringSecondLookup() throws Exception {
+        var failure = new IllegalStateException("collision during recheck");
+        class Key {
+            @Override public int hashCode() { return 0; }
+            @Override public boolean equals(Object other) {
+                if (other instanceof Key && this != other) throw failure;
+                return this == other;
+            }
+        }
+        var queue = new DeduplicatingBlockingQueue<Key>(1);
+        var candidate = new Key();
+        var winner = new Key();
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var pending = new FutureTask<>(() -> queue.offerOrGetOutsideLock(candidate, key -> {
+            entered.countDown();
+            await(release);
+            return key; // Identity validation succeeds without invoking equals.
+        }));
+        Thread producer = Thread.startVirtualThread(pending);
+        try {
+            await(entered);
+            assertTrue(queue.offer(winner));
+            release.countDown();
+            var thrown = assertThrows(ExecutionException.class, () -> pending.get(5, TimeUnit.SECONDS));
+            assertSame(failure, thrown.getCause());
+            assertEquals(0, queue.remainingCapacity());
+            assertSame(winner, queue.poll());
+            assertSame(candidate, queue.offerOrGetOutsideLock(candidate, key -> key));
+            assertSame(candidate, queue.poll());
+            assertEquals(1, queue.remainingCapacity());
+        } finally {
+            release.countDown();
+            producer.join(TimeUnit.SECONDS.toMillis(5));
+            assertFalse(producer.isAlive());
         }
     }
 
@@ -51,9 +93,11 @@ final class DeduplicatingBlockingQueueFactoryOutsideLockTest {
         }
     }
 
-    @Test
-    void racingFactoriesMayRunMoreThanOnceButShareCanonicalElement() throws Exception {
-        var queue = new DeduplicatingBlockingQueue<Item>(4, Item::key);
+    @ParameterizedTest
+    @CsvSource({"4, false", "1, false", "1, true"})
+    void racingFactoryRechecksClosureBeforeDuplicateAndDuplicateBeforeCapacity(
+            int capacity, boolean closeBeforeRecheck) throws Exception {
+        var queue = new DeduplicatingBlockingQueue<Item>(capacity, Item::key);
         CountDownLatch firstEntered = new CountDownLatch(1);
         CountDownLatch releaseFirst = new CountDownLatch(1);
         AtomicInteger calls = new AtomicInteger();
@@ -71,15 +115,61 @@ final class DeduplicatingBlockingQueueFactoryOutsideLockTest {
                 return new Item(key, 2);
             });
             assertEquals(new Item("same", 2), canonical);
+            if (closeBeforeRecheck) {
+                queue.closeForInsertions();
+            }
             releaseFirst.countDown();
-            assertSame(canonical, first.get(2, TimeUnit.SECONDS));
+            if (closeBeforeRecheck) {
+                var failure = assertThrows(ExecutionException.class, () -> first.get(2, TimeUnit.SECONDS));
+                assertInstanceOf(RejectedExecutionException.class, failure.getCause());
+            } else {
+                assertSame(canonical, first.get(2, TimeUnit.SECONDS));
+            }
             assertEquals(2, calls.get());
-            assertSame(canonical, queue.take());
+            assertSame(canonical, queue.poll());
             assertTrue(queue.isEmpty());
         } finally {
             releaseFirst.countDown();
             producer.join(TimeUnit.SECONDS.toMillis(5));
             assertFalse(producer.isAlive(), "factory producer did not finish");
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void validationFailurePrecedesConcurrentWinnerAndClose(boolean close) throws Exception {
+        Item candidate = new Item("same", 1);
+        Item winner = new Item("same", 2);
+        var failure = new IllegalStateException("candidate key extraction failed");
+        var queue = new DeduplicatingBlockingQueue<Item>(1, item -> {
+            if (item == candidate) {
+                throw failure;
+            }
+            return item.key();
+        });
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var pending = new FutureTask<>(() -> queue.offerOrGetOutsideLock("same", key -> {
+            entered.countDown();
+            await(release);
+            return candidate;
+        }));
+        Thread producer = Thread.ofVirtual().start(pending);
+        try {
+            await(entered);
+            assertTrue(queue.offer(winner));
+            if (close) {
+                queue.closeForInsertions();
+            }
+            release.countDown();
+            var thrown = assertThrows(ExecutionException.class, () -> pending.get(5, TimeUnit.SECONDS));
+            assertSame(failure, thrown.getCause());
+            assertSame(winner, queue.poll());
+            assertTrue(queue.isEmpty());
+        } finally {
+            release.countDown();
+            producer.join(TimeUnit.SECONDS.toMillis(5));
+            assertFalse(producer.isAlive());
         }
     }
 

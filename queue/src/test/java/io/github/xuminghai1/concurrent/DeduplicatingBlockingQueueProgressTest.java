@@ -34,6 +34,57 @@ final class DeduplicatingBlockingQueueProgressTest {
     private record ProducerWaiters(ReentrantLock lock, Condition condition) {}
 
     @Test
+    void failedDrainReleasesTwoSlotsForDistinctKeysAndTheirDuplicate() throws Exception {
+        var queue = new DeduplicatingBlockingQueue<Element>(3, Element::key);
+        Element head = new Element(0, "head");
+        Element middle = new Element(1, "middle");
+        Element tail = new Element(2, "tail");
+        queue.addAll(List.of(head, middle, tail));
+        Element first = new Element(7, "first");
+        Element other = new Element(8, "other");
+        Element duplicate = new Element(7, "duplicate");
+        var failure = new IllegalStateException("third transfer failed");
+        var target = new ArrayList<Element>() {
+            @Override public boolean add(Element value) {
+                if (size() == 2) {
+                    assertSame(tail, value);
+                    throw failure;
+                }
+                return super.add(value);
+            }
+        };
+        ProducerWaiters waiters = producerWaiters(queue);
+        List<Producer> producers = new ArrayList<>();
+        try {
+            for (Element value : List.of(first, other, duplicate)) {
+                producers.add(startProducer(queue, value, true));
+                awaitConditionWaiters(waiters, producers.size());
+            }
+            assertSame(failure, assertThrows(IllegalStateException.class, () -> queue.drainTo(target)));
+            assertEquals(List.of(head, middle), target);
+
+            // No further dequeue or producer signal while awaiting progress.
+            Result a = producers.get(0).result().get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            Result b = producers.get(1).result().get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            Result c = producers.get(2).result().get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            boolean firstWon = a.completion() == Completion.OFFER_INSERTED;
+            assertCompleted(a, true, firstWon);
+            assertCompleted(b, true, true);
+            assertCompleted(c, true, !firstWon);
+
+            assertEquals(0, queue.remainingCapacity());
+            assertSame(tail, queue.poll());
+            Element canonical = firstWon ? first : duplicate;
+            Element next = queue.poll();
+            assertTrue(next == canonical || next == other);
+            assertSame(next == canonical ? other : canonical, queue.poll());
+            assertTrue(queue.isEmpty());
+        } finally {
+            stopProducers(producers);
+        }
+    }
+
+    @Test
     void partialDrainFailureReleasesCapacityAndCompletesDuplicateWaiters() throws Exception {
         for (boolean firstTimed : new boolean[]{false, true}) {
             var queue = new DeduplicatingBlockingQueue<Element>(2, Element::key);
@@ -131,6 +182,49 @@ final class DeduplicatingBlockingQueueProgressTest {
                 assertSame(firstValue, queue.poll());
                 assertCompleted(other.result().get(TIMEOUT_SECONDS, TimeUnit.SECONDS), true, true);
                 assertSame(otherValue, queue.poll());
+                assertTrue(queue.isEmpty());
+            } finally {
+                stopProducers(producers);
+            }
+        }
+    }
+
+    @Test
+    void interruptBeforeSignalLeavesCapacityForHealthyProducer() throws Exception {
+        for (boolean firstTimed : new boolean[]{false, true}) {
+            var queue = new DeduplicatingBlockingQueue<Element>(1, Element::key);
+            Element original = new Element(0, "original");
+            Element cancelled = new Element(7, "interrupted producer");
+            Element healthy = new Element(7, "healthy producer");
+            queue.add(original);
+            ProducerWaiters waiters = producerWaiters(queue);
+            List<Producer> producers = new ArrayList<>();
+            try {
+                Producer first = startProducer(queue, cancelled, firstTimed);
+                producers.add(first);
+                awaitConditionWaiters(waiters, 1);
+                Producer second = startProducer(queue, healthy, !firstTimed);
+                producers.add(second);
+                awaitConditionWaiters(waiters, 2);
+
+                assertTrue(waiters.lock().tryLock(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+                try {
+                    first.thread().interrupt();
+                    // Wait for cancellation on notFull before freeing the only slot.
+                    // The outer lock prevents either producer from resuming yet.
+                    awaitConditionWaiters(waiters, 1);
+                    assertSame(original, queue.poll());
+                    assertTrue(waiters.lock().hasQueuedThread(second.thread()),
+                            "dequeue did not signal the surviving producer");
+                } finally {
+                    waiters.lock().unlock();
+                }
+
+                assertEquals(new Result(Completion.INTERRUPTED, false),
+                        first.result().get(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+                assertCompleted(second.result().get(TIMEOUT_SECONDS, TimeUnit.SECONDS), !firstTimed, true);
+                assertSame(healthy, queue.offerOrGet(cancelled));
+                assertSame(healthy, queue.poll());
                 assertTrue(queue.isEmpty());
             } finally {
                 stopProducers(producers);

@@ -27,6 +27,78 @@ final class DeduplicatingBlockingQueueReferenceBlockingTest {
 
     @ParameterizedTest
     @EnumSource(QueueImplementation.class)
+    void partialRemoveIfReleasesProducerBeforePredicateFails(QueueImplementation implementation)
+            throws Exception {
+        var subject = implementation.<Item>create(3, Item::key);
+        var queue = subject.queue();
+        Item head = new Item(0, 0), middle = new Item(1, 1), tail = new Item(2, 2);
+        Item next = new Item(3, 3), replacement = new Item(0, 4);
+        queue.addAll(List.of(head, middle, tail));
+        var workers = new ArrayList<Worker<?>>();
+        try {
+            Worker<Void> put = start(workers, () -> { queue.put(next); return null; });
+            awaitWaiters(queue, true, 1);
+            var failure = new IllegalStateException("predicate failed");
+            assertSame(failure, assertThrows(IllegalStateException.class, () -> queue.removeIf(item -> {
+                if (item == head) return true;
+                assertSame(middle, item);
+                // The first removal must let put finish even while this callback is active.
+                assertDoesNotThrow(() -> { put.await(); });
+                throw failure;
+            })));
+            assertEquals(0, queue.remainingCapacity());
+            assertSame(next, subject.offerOrGet(new Item(3, 99)));
+            assertSame(middle, queue.poll());
+            assertSame(replacement, subject.offerOrGet(replacement));
+            assertSame(tail, queue.poll());
+            assertSame(next, queue.poll());
+            assertSame(replacement, queue.poll());
+            assertEquals(3, queue.remainingCapacity());
+        } finally {
+            stop(workers);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(QueueImplementation.class)
+    void closeBeforeReacquisitionRejectsSignalledDuplicates(QueueImplementation implementation)
+            throws Exception {
+        var subject = implementation.<Item>create(1, Item::key);
+        var queue = subject.queue();
+        Item head = new Item(0, 0), accepted = new Item(7, 1);
+        queue.add(head);
+        var workers = new ArrayList<Worker<?>>();
+        try {
+            var put = start(workers, () -> assertThrows(RejectedExecutionException.class,
+                    () -> queue.put(new Item(7, 2))));
+            awaitWaiters(queue, true, 1);
+            var offer = start(workers, () -> assertThrows(RejectedExecutionException.class,
+                    () -> queue.offer(new Item(7, 3), 1, TimeUnit.DAYS)));
+            awaitWaiters(queue, true, 2);
+
+            // Keep both waiters from rechecking the new representative until after close.
+            ReentrantLock lock = queueLock(queue, true);
+            assertTrue(lock.tryLock(5, TimeUnit.SECONDS));
+            try {
+                assertSame(head, queue.poll());
+                assertTrue(queue.offer(accepted));
+                assertTrue(lock.hasQueuedThread(put.thread()));
+                assertTrue(lock.hasQueuedThread(offer.thread()));
+                subject.closeForInsertions();
+            } finally {
+                lock.unlock();
+            }
+            assertAll(put::await, offer::await);
+            assertSame(accepted, queue.poll());
+            assertTrue(queue.isEmpty());
+            assertEquals(1, queue.remainingCapacity());
+        } finally {
+            stop(workers);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(QueueImplementation.class)
     void partialDrainWakesBothSameKeyProducers(QueueImplementation implementation) throws Exception {
         var subject = implementation.<Item>create(2, Item::key);
         var queue = subject.queue();
@@ -152,6 +224,34 @@ final class DeduplicatingBlockingQueueReferenceBlockingTest {
 
     @ParameterizedTest
     @EnumSource(QueueImplementation.class)
+    void closedQueueTimedPollDrainsThenWaitsForInterrupt(QueueImplementation implementation)
+            throws Exception {
+        var subject = implementation.<Item>create(1, Item::key);
+        var queue = subject.queue();
+        Item accepted = new Item(0, 0);
+        queue.add(accepted);
+        subject.closeForInsertions();
+        assertSame(accepted, queue.poll(1, TimeUnit.SECONDS));
+        assertNull(queue.poll(0, TimeUnit.NANOSECONDS));
+
+        var workers = new ArrayList<Worker<?>>();
+        try {
+            Worker<Boolean> consumer = start(workers, () -> {
+                assertThrows(InterruptedException.class, () -> queue.poll(1, TimeUnit.DAYS));
+                return Thread.currentThread().isInterrupted();
+            });
+            awaitWaiters(queue, false, 1);
+            consumer.thread.interrupt();
+            assertFalse(consumer.await());
+            assertTrue(queue.isEmpty());
+            assertEquals(1, queue.remainingCapacity());
+        } finally {
+            stop(workers);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(QueueImplementation.class)
     void interruptedWaitersLeaveQueueUsable(QueueImplementation implementation) throws Exception {
         for (boolean producer : new boolean[]{false, true}) {
             for (boolean timed : new boolean[]{false, true}) {
@@ -201,10 +301,14 @@ final class DeduplicatingBlockingQueueReferenceBlockingTest {
         }
     }
 
-    private static void awaitWaiters(Object queue, boolean producers, int count) throws Exception {
+    private static ReentrantLock queueLock(Object queue, boolean producers) throws ReflectiveOperationException {
         String lockName = queue instanceof LinkedHashMapDeduplicatingBlockingQueue<?>
                 ? "lock" : (producers ? "putLock" : "takeLock");
-        ReentrantLock lock = (ReentrantLock) field(queue, lockName);
+        return (ReentrantLock) field(queue, lockName);
+    }
+
+    private static void awaitWaiters(Object queue, boolean producers, int count) throws Exception {
+        ReentrantLock lock = queueLock(queue, producers);
         Condition condition = (Condition) field(queue, producers ? "notFull" : "notEmpty");
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         do {

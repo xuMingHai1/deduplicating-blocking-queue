@@ -63,6 +63,10 @@ final class DeduplicatingBlockingQueueIndexRepairTest {
                     assertSame(items.getLast(), queue.offerOrGet(new Item(size - 1, 1)));
                     for (Item item : drained) assertTrue(queue.offer(item));
                     assertSame(items.getLast(), queue.poll());
+                    // The old bucket of the survivor now belongs to the last
+                    // reinserted item. FIFO alone cannot detect a lost index entry.
+                    Item last = drained.getLast();
+                    assertSame(last, queue.offerOrGet(new Item(last.id(), last.hash())));
                     for (Item item : drained) assertSame(item, queue.poll());
                     assertNull(queue.poll());
                 }

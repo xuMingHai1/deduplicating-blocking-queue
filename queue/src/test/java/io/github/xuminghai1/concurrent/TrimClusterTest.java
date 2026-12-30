@@ -1,11 +1,55 @@
 package io.github.xuminghai1.concurrent;
 
 import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 class TrimClusterTest {
     record Key(int id, int hash) {
         @Override public int hashCode() { return hash; }
+    }
+
+    @Test void trimAfterClosedDrainFailureReleasesOnlyTransferredEntries() throws Exception {
+        record Item(Key key) {}
+        // Leave spare capacity so a full-to-nonfull transition cannot mask a missed trim.
+        var queue = new DeduplicatingBlockingQueue<Item>(5, Item::key);
+        var first = new Item(new Key(1, 0));
+        var second = new Item(new Key(2, 0));
+        var failed = new Item(new Key(3, 0));
+        var tail = new Item(new Key(4, 0));
+        queue.addAll(List.of(first, second, failed, tail));
+        queue.closeForInsertions();
+        var failure = new IllegalStateException("target rejected third item");
+        var target = new ArrayList<Item>() {
+            @Override public boolean add(Item item) {
+                if (item == failed) throw failure;
+                return super.add(item);
+            }
+        };
+
+        assertSame(failure, assertThrows(IllegalStateException.class, () -> queue.drainTo(target)));
+        assertEquals(List.of(first, second), target);
+        assertEquals(3, queue.remainingCapacity());
+        queue.trimRetired();
+
+        // Check both retention paths before further dequeues can reclaim the prefix.
+        for (String name : List.of("elements", "keys")) {
+            var field = DeduplicatingBlockingQueue.class.getDeclaredField(name);
+            field.setAccessible(true);
+            for (Object slot : (Object[]) field.get(queue)) {
+                assertNotSame(first, slot, name);
+                assertNotSame(second, slot, name);
+                assertNotSame(first.key(), slot, name);
+                assertNotSame(second.key(), slot, name);
+            }
+        }
+        assertTrue(queue.isClosedForInsertions());
+        assertSame(failed, queue.poll());
+        assertSame(tail, queue.poll());
+        assertNull(queue.poll());
     }
 
     @Test void wrappedClusterPreservesTicketsAndCanonicalObjects() {

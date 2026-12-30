@@ -1,12 +1,15 @@
 package io.github.xuminghai1.concurrent;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.LockSupport;
@@ -161,6 +164,42 @@ final class DeduplicatingBlockingQueueTimedTest {
         }
     }
 
+    @ParameterizedTest
+    @EnumSource(QueueImplementation.class)
+    void timedOfferRejectsCloseAfterTimeoutBeforeReacquiringLock(QueueImplementation implementation)
+            throws Exception {
+        var subject = implementation.<Element>create(1, Element::key);
+        var queue = subject.queue();
+        var original = new Element(0, "original");
+        var candidate = new Element(1, "timed offer");
+        queue.add(original);
+        String lockName = implementation == QueueImplementation.LINKED_HASH_MAP ? "lock" : "putLock";
+        ReentrantLock lock = field(queue, lockName, ReentrantLock.class);
+        Condition condition = field(queue, "notFull", Condition.class);
+        List<Thread> threads = new ArrayList<>();
+        try {
+            var operation = start(threads, () -> assertThrows(RejectedExecutionException.class,
+                    () -> queue.offer(candidate, WAIT_SECONDS, TimeUnit.SECONDS)));
+            lockAfterConditionWait(lock, condition);
+            try {
+                // Let the wait expire without a signal, then close before the producer can recheck.
+                awaitLockWaiter(lock, operation.thread());
+                assertEquals(0, lock.getWaitQueueLength(condition));
+                assertFalse(operation.result().isDone());
+                subject.closeForInsertions();
+            } finally {
+                lock.unlock();
+            }
+            operation.await();
+            assertTrue(subject.isClosedForInsertions());
+            assertSame(original, queue.poll());
+            assertTrue(queue.isEmpty());
+            assertEquals(1, queue.remainingCapacity());
+        } finally {
+            stop(threads);
+        }
+    }
+
     @Test
     void timedOfferRechecksQueueAfterTimeoutBeforeReacquiringLock() throws Exception {
         for (boolean releaseCapacity : new boolean[]{false, true}) {
@@ -294,7 +333,7 @@ final class DeduplicatingBlockingQueueTimedTest {
 
     private static <T> T field(Object queue, String name, Class<T> type)
             throws ReflectiveOperationException {
-        Field field = DeduplicatingBlockingQueue.class.getDeclaredField(name);
+        Field field = queue.getClass().getDeclaredField(name);
         field.setAccessible(true);
         return type.cast(field.get(queue));
     }

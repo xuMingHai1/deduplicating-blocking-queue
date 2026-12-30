@@ -15,6 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Directed consumer histories; readiness is observed under the condition lock. */
@@ -85,6 +86,61 @@ final class DeduplicatingBlockingQueueConsumerProgressTest {
             } finally {
                 stopConsumers(consumers);
             }
+        }
+    }
+
+    @Test
+    void failedOfferAllWakesConsumerForPublishedPrefix() throws Exception {
+        for (boolean firstTimed : new boolean[]{false, true}) {
+            checkFailedBatch(firstTimed, List.of(new Element(1)));
+        }
+    }
+
+    @Test
+    void failedOfferAllPreservesFirstWakeupAcrossLaterInsertions() throws Exception {
+        for (boolean firstTimed : new boolean[]{false, true}) {
+            checkFailedBatch(firstTimed, List.of(new Element(1), new Element(2)));
+        }
+    }
+
+    private static void checkFailedBatch(boolean firstTimed, List<Element> prefix) throws Exception {
+        Element failing = new Element(3);
+        var failure = new IllegalStateException("key comparison");
+        Object collidingKey = new Object() {
+            @Override public int hashCode() { return prefix.getFirst().key(); }
+            @Override public boolean equals(Object other) { throw failure; }
+        };
+        var batch = new ArrayList<>(prefix);
+        batch.add(failing);
+        var queue = new DeduplicatingBlockingQueue<Element>(batch.size(),
+                element -> element == failing ? collidingKey : element.key());
+        QueueLocks locks = queueLocks(queue);
+        List<Consumer> consumers = new ArrayList<>();
+        try {
+            for (int i = 0; i < prefix.size(); i++) {
+                consumers.add(startConsumer(queue, i == 0 ? firstTimed : !firstTimed));
+                awaitConditionWaiters(locks, i + 1);
+            }
+            // Observe the transfer before any consumer can relay the signal.
+            locks.lockBoth();
+            try {
+                assertSame(failure, assertThrows(IllegalStateException.class,
+                        () -> queue.offerAll(batch)));
+                assertTrue(locks.take().hasQueuedThread(consumers.getFirst().thread()),
+                        "failed batch lost the empty-to-nonempty signal");
+            } finally {
+                locks.unlockBoth();
+            }
+
+            // No subsequent operation may supply a missing notification.
+            for (int i = 0; i < prefix.size(); i++) {
+                assertConsumed(consumers.get(i).result().get(TIMEOUT_SECONDS, TimeUnit.SECONDS),
+                        prefix.get(i), false);
+            }
+            assertEquals(batch.size(), queue.remainingCapacity());
+            assertNull(queue.poll());
+        } finally {
+            stopConsumers(consumers);
         }
     }
 

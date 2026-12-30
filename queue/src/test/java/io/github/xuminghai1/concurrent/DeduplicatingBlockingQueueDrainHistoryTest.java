@@ -4,8 +4,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
+import java.util.AbstractCollection;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Random;
 import java.util.concurrent.CountDownLatch;
@@ -14,11 +16,12 @@ import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /** Finite API model: drain selects a prefix, then publishes its removal.
- * Targets are private ArrayLists, never observed until the call returns.
+ * Target contents are checked only after the call finishes.
  * This deliberately does not assert whole-call linearizability of drainTo.
  */
 final class DeduplicatingBlockingQueueDrainHistoryTest {
@@ -30,6 +33,8 @@ final class DeduplicatingBlockingQueueDrainHistoryTest {
     }
     private enum Kind { OFFER, POLL, CLEAR, CLOSE, TRIM, DRAIN }
     private record Batch(int count, List<Item> items) { }
+    // The target records the failing item before throwing. Only preceding items leave the queue.
+    private record FailedBatch(List<Item> attempted, long firstAdd, long failure) { }
     private record State(List<Item> items, boolean closed) { }
     private static final class Op {
         final Kind kind;
@@ -130,6 +135,70 @@ final class DeduplicatingBlockingQueueDrainHistoryTest {
         }
     }
 
+    @ParameterizedTest
+    @EnumSource(value = QueueImplementation.class, names = {"ARRAY", "CONCURRENT_HASH_MAP"})
+    void failedDrainKeepsMembershipUntilPublication(QueueImplementation implementation) throws Exception {
+        Item a = new Item(0, 1), b = new Item(1, 2), c = new Item(2, 3);
+        Item equalA = new Item(0, 4), equalB = new Item(1, 5);
+        var subject = implementation.<Item>create(3);
+        var queue = subject.queue();
+        queue.addAll(List.of(a, b));
+        AtomicLong clock = new AtomicLong();
+        CountDownLatch secondAdd = new CountDownLatch(1), resume = new CountDownLatch(1);
+        Op drain = new Op(Kind.DRAIN, null, 3);
+        RuntimeException failure = new RuntimeException("second add");
+        class Target extends AbstractCollection<Item> {
+            final List<Item> attempted = new ArrayList<>();
+            @Override public Iterator<Item> iterator() { return attempted.iterator(); }
+            @Override public int size() { return attempted.size(); }
+            long firstAdd, failedAt;
+            @Override public boolean add(Item item) {
+                attempted.add(item);
+                if (size() == 1) {
+                    firstAdd = clock.incrementAndGet();
+                    return true;
+                }
+                secondAdd.countDown();
+                try {
+                    assertTrue(resume.await(5, TimeUnit.SECONDS));
+                } catch (InterruptedException interrupted) {
+                    throw new AssertionError(interrupted);
+                }
+                failedAt = clock.incrementAndGet();
+                throw failure;
+            }
+        }
+        Target target = new Target();
+        Function<Item, Op> offer = item -> {
+            long start = clock.incrementAndGet();
+            return observed(Kind.OFFER, item, 0, subject.offerOrGet(item), start, clock.incrementAndGet());
+        };
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<?> transfer = executor.submit(() -> {
+                drain.start = clock.incrementAndGet();
+                assertSame(failure, assertThrows(RuntimeException.class, () -> queue.drainTo(target, 3)));
+                drain.end = clock.incrementAndGet();
+                drain.result = new FailedBatch(List.copyOf(target), target.firstAdd, target.failedAt);
+            });
+            Op append, duplicate;
+            try {
+                assertTrue(secondAdd.await(5, TimeUnit.SECONDS));
+                append = offer.apply(c);
+                duplicate = offer.apply(equalA);
+            } finally {
+                resume.countDown();
+            }
+            transfer.get(5, TimeUnit.SECONDS);
+            assertEquals(2, target.size());
+            Op reuse = offer.apply(equalA);
+            Op retained = offer.apply(equalB);
+            Op[] history = {drain, append, duplicate, reuse, retained};
+            assertTrue(accepts(history, new State(List.of(a, b), false), 3,
+                    new State(new ArrayList<>(queue), subject.isClosedForInsertions())),
+                    () -> Arrays.toString(history));
+        }
+    }
+
     private static boolean sameItems(List<Item> a, List<Item> b) {
         if (a.size() != b.size()) { return false; }
         for (int i = 0; i < a.size(); i++) { if (a.get(i) != b.get(i)) { return false; } }
@@ -152,6 +221,9 @@ final class DeduplicatingBlockingQueueDrainHistoryTest {
             if ((done & (1 << i)) != 0) { continue; }
             Op op = history[i];
             long at = Math.max(time, op.start);
+            if (pending == i && op.result instanceof FailedBatch failed) {
+                at = Math.max(at, failed.failure);
+            }
             if (at > op.end) { continue; }
             boolean overdue = false;
             for (int j = 0; j < history.length; j++) {
@@ -160,6 +232,7 @@ final class DeduplicatingBlockingQueueDrainHistoryTest {
             if (overdue) { continue; }
             if (op.kind == Kind.DRAIN && op.limit > 0 && pending != i) {
                 if (pending >= 0) { continue; }
+                if (op.result instanceof FailedBatch failed && at > failed.firstAdd) { continue; }
                 List<Item> selected = List.copyOf(state.items.subList(0,
                         Math.min(op.limit, state.items.size())));
                 if (search(history, done, state, capacity, terminal, i, selected, at)) { return true; }
@@ -189,9 +262,16 @@ final class DeduplicatingBlockingQueueDrainHistoryTest {
                 case TRIM -> { }
                 case DRAIN -> {
                     List<Item> removed = op.limit <= 0 ? List.of() : prefix;
-                    if (!(op.result instanceof Batch batch) || batch.count != removed.size()
-                            || !sameItems(removed, batch.items)) { continue; }
-                    next.subList(0, removed.size()).clear();
+                    if (op.result instanceof FailedBatch failed) {
+                        int attempted = failed.attempted.size();
+                        if (attempted == 0 || attempted > removed.size()
+                                || !sameItems(removed.subList(0, attempted), failed.attempted)) { continue; }
+                        next.subList(0, attempted - 1).clear();
+                    } else {
+                        if (!(op.result instanceof Batch batch) || batch.count != removed.size()
+                                || !sameItems(removed, batch.items)) { continue; }
+                        next.subList(0, removed.size()).clear();
+                    }
                     if (pending == i) { nextPending = -1; }
                 }
             }
@@ -206,6 +286,24 @@ final class DeduplicatingBlockingQueueDrainHistoryTest {
         Op op = new Op(kind, input, limit);
         op.result = result; op.start = start; op.end = end;
         return op;
+    }
+
+    @Test
+    void checkerBoundsFailedDrainByTargetCallbacks() {
+        Item a = new Item(0, 1), b = new Item(1, 2), equalA = new Item(0, 3);
+        State initial = new State(List.of(a, b), false);
+        State replaced = new State(List.of(b, equalA), false);
+        Op drain = observed(Kind.DRAIN, null, 3, new FailedBatch(List.of(a, b), 2, 7), 1, 10);
+        Op insert = observed(Kind.OFFER, equalA, 0, equalA, 3, 4);
+        Op[] history = {drain, insert};
+        assertFalse(accepts(history, initial, 2, replaced), "published before target failure");
+        insert.start = 8;
+        insert.end = 9;
+        assertTrue(accepts(history, initial, 2, replaced));
+        assertFalse(accepts(history, initial, 2, new State(List.of(equalA), false)), "lost failing item");
+        Op append = observed(Kind.OFFER, b, 0, b, 3, 4);
+        assertFalse(accepts(new Op[]{drain, append}, new State(List.of(a), false), 2,
+                new State(List.of(b), false)), "selected an item appended after first add");
     }
 
     @Test
