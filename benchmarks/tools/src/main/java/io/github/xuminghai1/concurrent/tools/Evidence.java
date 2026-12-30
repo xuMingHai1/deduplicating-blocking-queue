@@ -6,7 +6,10 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.Strictness;
+import com.google.gson.stream.JsonReader;
+import com.google.gson.stream.JsonToken;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -14,6 +17,7 @@ import java.nio.file.StandardOpenOption;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayDeque;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.Locale;
@@ -31,11 +35,15 @@ final class Evidence {
     }
 
     static String hash(Path file) throws IOException {
+        try (var input = Files.newInputStream(file)) {
+            return hash(input);
+        }
+    }
+
+    private static String hash(InputStream input) throws IOException {
         try {
             var digest = MessageDigest.getInstance("SHA-256");
-            try (var in = new DigestInputStream(Files.newInputStream(file), digest)) {
-                in.transferTo(OutputStream.nullOutputStream());
-            }
+            new DigestInputStream(input, digest).transferTo(OutputStream.nullOutputStream());
             return HexFormat.of().withUpperCase().formatHex(digest.digest());
         } catch (NoSuchAlgorithmException impossible) {
             throw new AssertionError(impossible);
@@ -51,8 +59,38 @@ final class Evidence {
         return result;
     }
 
+    // Gson's tree adapter otherwise replaces earlier values for the same name.
+    private static <T extends JsonElement> T parse(Path file, Class<T> type) throws IOException {
+        try (var reader = new JsonReader(Files.newBufferedReader(file)) {
+            private final ArrayDeque<Set<String>> names = new ArrayDeque<>();
+
+            @Override public void beginObject() throws IOException {
+                super.beginObject();
+                names.push(new HashSet<>());
+            }
+
+            @Override public String nextName() throws IOException {
+                String name = super.nextName();
+                if (!names.peek().add(name)) {
+                    throw new IllegalArgumentException("Duplicate JSON field at " + getPath() + " in " + file);
+                }
+                return name;
+            }
+
+            @Override public void endObject() throws IOException {
+                super.endObject();
+                names.pop();
+            }
+        }) {
+            reader.setStrictness(Strictness.STRICT);
+            T result = JSON.fromJson(reader, type);
+            require(reader.peek() == JsonToken.END_DOCUMENT, "Trailing JSON in " + file);
+            return result;
+        }
+    }
+
     static JsonObject read(Path file) throws IOException {
-        var result = JSON.fromJson(Files.readString(file), JsonObject.class);
+        var result = parse(file, JsonObject.class);
         require(result != null, "Missing JSON object: " + file);
         return result;
     }
@@ -63,7 +101,7 @@ final class Evidence {
     }
 
     static JsonArray results(Path dir) throws IOException {
-        var data = JSON.fromJson(Files.readString(dir.resolve("results.json")), JsonArray.class);
+        var data = parse(dir.resolve("results.json"), JsonArray.class);
         require(data != null && !data.isEmpty(), "Missing JMH results");
         for (var r : data) text(r.getAsJsonObject(), "benchmark");
         return data;
@@ -163,6 +201,10 @@ final class Evidence {
                 var entry = zip.getEntry(path);
                 require(targets.add(target.toString().toLowerCase(Locale.ROOT)) && entry != null
                         && !entry.isDirectory() && entry.getSize() == integer(f, "bytes"), "Invalid entry: " + path);
+                // A bad later entry must not leave a destination that blocks retry.
+                try (var input = zip.getInputStream(entry)) {
+                    require(hash(input).equalsIgnoreCase(text(f, "sha256")), "Archive entry mismatch: " + path);
+                }
             }
             newDirectory(dest);
             for (var f : files) {

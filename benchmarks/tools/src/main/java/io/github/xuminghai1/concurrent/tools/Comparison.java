@@ -210,6 +210,8 @@ final class Comparison {
             if (value.startsWith("-Xms")) require(value.equals("-Xms512m") && ++min == 1, "Initial heap mismatch");
             if (value.startsWith("-Xmx")) require(value.equals("-Xmx512m") && ++max == 1, "Maximum heap mismatch");
             require(!value.matches("-XX:(InitialHeapSize|MinHeapSize|MaxHeapSize)=.*"), "Heap alias");
+            // A bare -Dname also assigns the property, with an empty value.
+            require(!value.equals("-Djava.io.tmpdir"), "Empty temporary directory");
             if (value.startsWith("-Djava.io.tmpdir=")) {
                 require(!value.substring("-Djava.io.tmpdir=".length()).isBlank(), "Empty temporary directory");
                 value = "-Djava.io.tmpdir=<per-run>";
@@ -230,18 +232,22 @@ final class Comparison {
             if (!pair[0].equals("tokens") || !benchmark.contains("QueueTransferBenchmark")) params.addProperty(pair[0], pair[1]);
         }
         int threads = p.study.equals("Drain") ? 1 : Integer.parseInt(cell.name.split("-")[1]);
-        require(benchmark.equals(text(r, "benchmark")) && params.equals(r.get("params"))
-                && text(r, "mode").equals("thrpt") && text(r, "jmhVersion").equals("1.37")
-                && integer(r, "forks") == 1 && integer(r, "threads") == threads
-                && integer(r, "warmupIterations") == p.warmups && text(r, "warmupTime").equals("1 s")
-                && integer(r, "measurementIterations") == p.iterations && text(r, "measurementTime").equals(p.time)
-                && integer(r, "warmupBatchSize") == 1 && integer(r, "measurementBatchSize") == 1, "JMH execution mismatch");
+        require(benchmark.equals(text(r, "benchmark")) && params.equals(r.get("params")), "JMH workload mismatch");
+        checkExecution(r, threads, p.warmups, p.iterations, p.time);
         var metric = r.getAsJsonObject("primaryMetric");
         double score = checkSamples(metric, p.iterations);
         var ci = array(metric, "scoreConfidence");
         require(ci.size() == 2 && ((p.iterations == 1 && ci.equals(JSON.toJsonTree(List.of("NaN", "NaN"))))
                 || (number(ci.get(0)) <= score && number(ci.get(1)) >= score)), "Invalid confidence interval");
         return obj("round", round, "mean", score, "confidenceInterval", ci, "iterationSamples", metric.getAsJsonArray("rawData").get(0));
+    }
+
+    static void checkExecution(JsonObject r, int threads, int warmups, int iterations, String time) {
+        require(text(r, "mode").equals("thrpt") && text(r, "jmhVersion").equals("1.37")
+                && integer(r, "forks") == 1 && integer(r, "threads") == threads
+                && integer(r, "warmupIterations") == warmups && text(r, "warmupTime").equals("1 s")
+                && integer(r, "measurementIterations") == iterations && text(r, "measurementTime").equals(time)
+                && integer(r, "warmupBatchSize") == 1 && integer(r, "measurementBatchSize") == 1, "JMH execution mismatch");
     }
 
     static double checkSamples(JsonObject metric, int count) {

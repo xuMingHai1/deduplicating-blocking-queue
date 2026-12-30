@@ -29,6 +29,11 @@ final class MapStudy {
     private final int iterations;
 
     private record Cell(String method, int producers, int workers) {
+        String forkName(int index, int repeat, String impl) {
+            return String.format(Locale.ROOT, "%02d-%s-p%d-c%d-r%d-%s", index, method,
+                    producers, workers, repeat, impl);
+        }
+
         List<String> order(int repeat) {
             var order = new ArrayList<>(List.of("LBQ", "ARRAY", "LHM", "CHM"));
             if (method.equals("duplicateHit")) order.remove("LBQ");
@@ -106,8 +111,7 @@ final class MapStudy {
 
     private void runFork(Cell cell, int repeat, String impl) throws Exception {
         String cp = checkInputs(inputs, job.root);
-        String name = String.format(Locale.ROOT, "%02d-%s-p%d-c%d-r%d-%s", runs.size(), cell.method,
-                cell.producers, cell.workers, repeat, impl);
+        String name = cell.forkName(runs.size(), repeat, impl);
         Path dir = Files.createDirectory(job.root.resolve(name));
         Path counts = Files.createDirectory(dir.resolve("counts"));
         var args = new ArrayList<>(List.of("-Djava.io.tmpdir=" + dir.resolve("tmp"),
@@ -124,7 +128,7 @@ final class MapStudy {
         job.checkpoint();
         try {
             job.launch(dir, args, row);
-            var checked = checkFork(dir, cell, impl, warmups, iterations);
+            var checked = checkFork(dir, cell, impl, warmups, iterations).metrics();
             checked.entrySet().forEach(e -> row.add(e.getKey(), e.getValue()));
             row.addProperty("status", "complete");
             job.meta.addProperty("completedRuns", runs.size());
@@ -136,28 +140,92 @@ final class MapStudy {
         }
     }
 
-    private static JsonObject checkFork(Path dir, Cell c, String impl, int warmups, int iterations) throws IOException {
+    static void checkExecution(JsonObject r, int producers, int warmups, int iterations) {
+        Comparison.checkExecution(r, producers, warmups, iterations, iterations == 1 ? "100 ms" : "1 s");
+    }
+
+    static double checkAllocation(JsonObject metric, int iterations) {
+        require(metric != null && text(metric, "scoreUnit").equals("B/op"), "Expected gc.alloc.rate.norm in B/op");
+        double alloc = number(metric.get("score"));
+        require(alloc >= 0, "Negative allocation");
+        var raw = array(metric, "rawData");
+        require(raw.size() == 1 && raw.get(0).isJsonArray(), "Expected one allocation fork");
+        var samples = raw.get(0).getAsJsonArray();
+        require(!samples.isEmpty() && samples.size() <= iterations, "Incorrect allocation sample count");
+        // JMH 1.37 GCProfiler omits zero allocations. ScalarResult pads missing iterations with zero.
+        double mean = 0;
+        for (var sample : samples) {
+            double value = number(sample);
+            require(value >= 0, "Negative allocation sample");
+            mean += value / iterations;
+        }
+        require(alloc == 0 ? mean == 0 : Math.abs(mean / alloc - 1) <= 1e-10,
+                "Allocation score differs from sample mean");
+        return alloc;
+    }
+
+    private record CheckedFork(JsonObject metrics, JsonObject runtime) {}
+
+    private static CheckedFork checkFork(Path dir, Cell c, String impl, int warmups, int iterations) throws IOException {
         var results = results(dir);
         require(results.size() == 1, "Expected one result");
         var r = results.get(0).getAsJsonObject();
         var params = r.getAsJsonObject("params");
         require(text(r, "benchmark").equals(CLASS + "." + c.method) && text(params, "implementation").equals(impl)
-                && integer(r, "threads") == c.producers && integer(r, "forks") == 1 && integer(r, "warmupIterations") == warmups
-                && integer(r, "measurementIterations") == iterations && text(r, "mode").equals("thrpt")
                 && (c.workers == 0 || text(params, "workers").equals("" + c.workers)), "Map workload mismatch");
-        Comparison.runtime(r);
+        checkExecution(r, c.producers, warmups, iterations);
+        var identity = runtime(r, dir.getFileName().toString());
         double score = Comparison.checkSamples(r.getAsJsonObject("primaryMetric"), iterations);
-        double alloc = number(r.getAsJsonObject("secondaryMetrics").getAsJsonObject("gc.alloc.rate.norm").get("score"));
-        require(alloc >= 0, "Negative allocation");
+        double alloc = checkAllocation(r.getAsJsonObject("secondaryMetrics").getAsJsonObject("gc.alloc.rate.norm"), iterations);
         var done = read(dir.resolve("completed.json"));
         String id = CLASS + "." + c.method + "-Throughput-implementation-" + impl
                 + (c.workers == 0 ? "" : "-workers-" + c.workers);
         var count = Counts.readSingle(dir.resolve("counts"), integer(done, "pid"), id, c.producers, warmups, iterations);
-        require(text(done, "implementation").equals(impl) && text(done, "kind").equals(c.method)
-                && integer(done, "completed") == count.all() && (c.method.equals("duplicateHit")
-                || integer(done, "consumed") == count.all()), "Completed count mismatch");
-        return obj("score", score, "allocatedBytesPerOp", alloc, "allCompleted", count.all(),
-                "measurementCompleted", count.measured(), "jvmAvailableProcessors", integer(done, "availableProcessors"));
+        checkCompletion(done, c.method, impl, count.all());
+        return new CheckedFork(obj("score", score, "allocatedBytesPerOp", alloc, "allCompleted", count.all(),
+                "measurementCompleted", count.measured(), "jvmAvailableProcessors", integer(done, "availableProcessors")), identity);
+    }
+
+    static void checkMetrics(JsonObject fork, JsonObject run) {
+        for (String field : fork.keySet()) {
+            var expected = fork.get(field);
+            var actual = run.get(field);
+            // Gson numeric equality can round distinct manifest counts to the same double.
+            boolean matches = switch (field) {
+                case "allCompleted", "measurementCompleted" -> actual != null && actual.isJsonPrimitive()
+                        && actual.getAsJsonPrimitive().isNumber()
+                        && expected.getAsBigDecimal().compareTo(actual.getAsBigDecimal()) == 0;
+                default -> expected.equals(actual);
+            };
+            require(matches, "Changed " + field);
+        }
+    }
+
+    static void checkCompletion(JsonObject done, String method, String impl, long completed) {
+        require(text(done, "implementation").equals(impl) && text(done, "kind").equals(method)
+                && integer(done, "completed") == completed, "Completed count mismatch");
+        require(integer(done, "consumed") == (method.equals("duplicateHit") ? 0 : completed), "Consumed count mismatch");
+    }
+
+    static JsonObject runtime(JsonObject r, String forkName) {
+        var identity = Comparison.runtime(r);
+        var args = identity.getAsJsonArray("normalizedJvmArgs");
+        // Like java.io.tmpdir, this output path is unique to each fork.
+        String prefix = "-Dmap.comparison.completed=";
+        int outputs = 0;
+        for (int i = 0; i < args.size(); i++) {
+            String arg = args.get(i).getAsString();
+            require(!arg.equals("-Dmap.comparison.completed"), "Empty Map completion path");
+            if (arg.startsWith(prefix)) {
+                // Archives may move between hosts. Only the fork directory and file are stable.
+                String path = arg.substring(prefix.length()).replace('\\', '/');
+                require(path.endsWith("/" + forkName + "/completed.json"), "Map completion path mismatch");
+                args.set(i, JSON.toJsonTree(prefix + "<per-run>"));
+                outputs++;
+            }
+        }
+        require(outputs == 1, "Expected one Map completion path");
+        return identity;
     }
 
     static void summarize(Path root) throws IOException {
@@ -170,16 +238,19 @@ final class MapStudy {
         var rows = new ArrayList<JsonObject>();
         int index = 0;
         String signature = null;
+        JsonObject expectedRuntime = null;
         for (var cell : cells(false)) {
             Map<String, JsonArray> groups = new LinkedHashMap<>();
             for (int repeat : List.of(0, 1)) {
                 for (String impl : cell.order(repeat)) {
+                    String name = cell.forkName(index, repeat, impl);
                     var run = runs.get(index++).getAsJsonObject();
+                    require(name.equals(text(run, "name")), "Expected Map fork " + name);
                     require(text(run, "status").equals("complete") && text(run, "implementation").equals(impl)
                             && integer(run, "repeat") == repeat && text(run, "method").equals(cell.method)
                             && integer(run, "producers") == cell.producers && integer(run, "workers") == cell.workers,
                             "Unexpected Map fork order");
-                    Path dir = inside(root, text(run, "name"));
+                    Path dir = inside(root, name);
                     var verified = new java.util.HashSet<Path>();
                     for (var entry : array(run, "outputs")) {
                         var file = entry.getAsJsonObject();
@@ -190,10 +261,13 @@ final class MapStudy {
                     require(verified.contains(dir.resolve("results.json")) && verified.contains(dir.resolve("completed.json"))
                             && verified.stream().anyMatch(file -> file.getParent().equals(dir.resolve("counts"))),
                             "Missing Map output binding");
-                    var fork = checkFork(dir, cell, impl, 3, 5);
-                    for (String field : fork.keySet()) require(fork.get(field).equals(run.get(field)), "Changed " + field);
-                    var r = results(dir).get(0).getAsJsonObject();
-                    String vm = String.join("|", text(r, "jdkVersion"), text(r, "vmName"), text(r, "vmVersion"),
+                    var checked = checkFork(dir, cell, impl, 3, 5);
+                    var fork = checked.metrics();
+                    checkMetrics(fork, run);
+                    var actualRuntime = checked.runtime();
+                    if (expectedRuntime == null) expectedRuntime = actualRuntime;
+                    require(expectedRuntime.equals(actualRuntime), "Map JVM executable or configuration differs");
+                    String vm = String.join("|", text(actualRuntime, "jdkVersion"), text(actualRuntime, "vmName"), text(actualRuntime, "vmVersion"),
                             "" + integer(run, "jvmAvailableProcessors"));
                     if (signature == null) signature = vm;
                     require(signature.equals(vm), "JVM identity mismatch");
