@@ -107,7 +107,7 @@ deployment_state() {
 
 wait_for_state() {
   local state
-  for ((i=0; i<60; i++)); do
+  for ((i=0; i<240; i++)); do
     state=$(deployment_state)
     echo "Central $DEPLOYMENT: $state"
     [[ $state == "$1" ]] && return
