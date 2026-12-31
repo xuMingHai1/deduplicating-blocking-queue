@@ -78,10 +78,14 @@ public final class DeduplicatingThreadPool implements AutoCloseable {
     public List<Runnable> shutdownNow() {
         queue.closeForInsertions();
         List<Runnable> pending = workers.shutdownNow();
-        List<Runnable> originals = new ArrayList<>(pending.size());
-        for (Runnable item : pending) {
-            Task task = (Task) item;
-            originals.add(task.original);
+        // Reuse the JDK's private drain result so a second large allocation
+        // cannot fail after dequeue but before cancellation. Other executors
+        // may return a list that does not support set.
+        List<Runnable> originals = pending.getClass() == ArrayList.class
+                ? pending : new ArrayList<>(pending);
+        for (int i = 0; i < originals.size(); i++) {
+            Task task = (Task) originals.get(i);
+            originals.set(i, task.original);
             task.original = null;
             task.cancel(false);
         }

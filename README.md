@@ -8,7 +8,7 @@ Java 21 有界 FIFO 阻塞队列。多个生产者提交相同 key 时，队列�
 
 核心类型 `DeduplicatingBlockingQueue<E>` 支持平台线程和虚拟线程，第三方运行时依赖为零。仓库另附一个线程池适配示例，展示如何让相等的排队任务共享同一个 `Future`。[线程池示例](examples/src/main/java/io/github/xuminghai1/concurrent/examples/DeduplicatingThreadPool.java)
 
-**当前 POM 版本为 `0.1.0-alpha.6`，采用 MIT 许可证。** 性能目标是在 12 组参考配置中，每组吞吐均达到裸 JDK `LinkedBlockingQueue` 的 95%。主实现仍待通过这项验收。[许可证](LICENSE) · [从源码构建](#构建) · [功能验证范围](docs/baselines/2026-11-19-queue-optimization/README.md) · [性能目标与结果](docs/PERFORMANCE.md)
+**当前 POM 版本为 `0.1.0-alpha.7`，采用 MIT 许可证。** 性能目标是在 12 组参考配置中，每组吞吐均达到裸 JDK `LinkedBlockingQueue` 的 95%。主实现仍待通过这项验收。[许可证](LICENSE) · [从源码构建](#构建) · [功能验证范围](docs/baselines/2026-11-19-queue-optimization/README.md) · [性能目标与结果](docs/PERFORMANCE.md)
 
 ## 实现要点
 
@@ -24,7 +24,7 @@ Java 21 有界 FIFO 阻塞队列。多个生产者提交相同 key 时，队列�
 <dependency>
   <groupId>io.github.xuminghai1</groupId>
   <artifactId>deduplicating-blocking-queue</artifactId>
-  <version>0.1.0-alpha.6</version>
+  <version>0.1.0-alpha.7</version>
 </dependency>
 ```
 
@@ -36,7 +36,7 @@ mvn -B -ntp verify
 
 Windows、Linux 和 macOS 使用相同的 Maven 和 Java 命令。构建后，可运行 `java -jar benchmarks/tools/target/queue-tools.jar validate` 验证性能工具。[跨平台命令](docs/PERFORMANCE.md#跨平台命令)
 
-`verify` 运行队列、示例和工具的单元测试，分别打包 JMH 基准和命令行工具。核心 JAR 位于 `queue/target/deduplicating-blocking-queue-0.1.0-alpha.6.jar`。要在另一 Maven 项目中使用本地构建的版本，可先执行 `mvn -B -ntp -pl queue -am install`，再添加依赖 `io.github.xuminghai1:deduplicating-blocking-queue:0.1.0-alpha.6`。
+`verify` 运行队列、示例和工具的单元测试，分别打包 JMH 基准和命令行工具。核心 JAR 位于 `queue/target/deduplicating-blocking-queue-0.1.0-alpha.7.jar`。要在另一 Maven 项目中使用本地构建的版本，可先执行 `mvn -B -ntp -pl queue -am install`，再添加依赖 `io.github.xuminghai1:deduplicating-blocking-queue:0.1.0-alpha.7`。
 
 [发布流程与下载验证](docs/RELEASE.md)
 

@@ -12,6 +12,39 @@ class TrimClusterTest {
         @Override public int hashCode() { return hash; }
     }
 
+    @Test void closedPartialDrainReleasesPrefixWithoutExplicitTrim() throws Exception {
+        record Item(Key key) {}
+        for (boolean fail : new boolean[]{false, true}) {
+            var queue = new DeduplicatingBlockingQueue<Item>(4, Item::key);
+            var first = new Item(new Key(1, 0));
+            var second = new Item(new Key(2, 0));
+            var tail = new Item(new Key(3, 0));
+            queue.addAll(List.of(first, second, tail));
+            queue.closeForInsertions();
+            var target = new ArrayList<Item>() {
+                @Override public boolean add(Item item) {
+                    if (item == tail) throw new IllegalStateException();
+                    return super.add(item);
+                }
+            };
+            if (fail) {
+                assertThrows(IllegalStateException.class, () -> queue.drainTo(target));
+            } else {
+                assertEquals(2, queue.drainTo(target, 2));
+            }
+            assertEquals(List.of(first, second), target);
+            for (String name : List.of("elements", "keys")) {
+                var field = DeduplicatingBlockingQueue.class.getDeclaredField(name);
+                field.setAccessible(true);
+                for (Object slot : (Object[]) field.get(queue)) {
+                    if (slot != null) assertSame(name.equals("keys") ? tail.key() : tail, slot);
+                }
+            }
+            assertSame(tail, queue.remove());
+            assertTrue(queue.isEmpty());
+        }
+    }
+
     @Test void trimAfterClosedDrainFailureReleasesOnlyTransferredEntries() throws Exception {
         record Item(Key key) {}
         // Leave spare capacity so a full-to-nonfull transition cannot mask a missed trim.

@@ -41,6 +41,30 @@ final class DeduplicatingBlockingQueueDrainTargetTest {
 
     @ParameterizedTest
     @EnumSource(QueueKind.class)
+    void arrayListSubclassReceivesOnlyAddCallsAndCanRejectTheSuffix(QueueKind kind) {
+        BlockingQueue<Element> queue = kind.create();
+        Element first = new Element(1, "first");
+        Element second = new Element(2, "second");
+        queue.addAll(List.of(first, second));
+        var target = new ArrayList<Element>() {
+            @Override public void ensureCapacity(int capacity) {
+                throw new AssertionError("unexpected capacity callback");
+            }
+            @Override public boolean add(Element element) {
+                if (element == second) throw new IllegalArgumentException();
+                return super.add(element);
+            }
+        };
+
+        assertThrows(IllegalArgumentException.class, () -> queue.drainTo(target));
+        assertEquals(1, target.size());
+        assertSame(first, target.getFirst());
+        assertEquals(1, queue.size());
+        assertSame(second, queue.peek());
+    }
+
+    @ParameterizedTest
+    @EnumSource(QueueKind.class)
     void targetSetMayKeepItsRepresentativeWhileSourceRemovesAllDrainedKeys(QueueKind kind) {
         BlockingQueue<Element> queue = kind.create();
         Element first = new Element(1, "equal value");

@@ -2,6 +2,7 @@ package io.github.xuminghai1.concurrent;
 
 import java.lang.reflect.Array;
 import java.util.AbstractQueue;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
@@ -9,6 +10,7 @@ import java.util.Iterator;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Spliterator;
+import java.util.StringJoiner;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -17,6 +19,7 @@ import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.IntFunction;
 import java.util.function.Predicate;
 
 /**
@@ -47,6 +50,7 @@ public final class DeduplicatingBlockingQueue<E> extends AbstractQueue<E>
     // low 32 bits: occupancy; high 32 bits: dequeue sequence modulo 2^32.
     // Increment count for enqueue. Add 2^32 - 1 for simultaneous head++/count--.
     private static final long DEQUEUE_DELTA = 0xffff_ffffL;
+    private static final Function<Object, Object> IDENTITY = Function.identity();
     private final AtomicLong state = new AtomicLong();
     private final ReentrantLock putLock = new ReentrantLock();
     private final Condition notFull = putLock.newCondition();
@@ -83,7 +87,7 @@ public final class DeduplicatingBlockingQueue<E> extends AbstractQueue<E>
     }
 
     public DeduplicatingBlockingQueue(int capacity) {
-        this(capacity, Function.identity());
+        this(capacity, IDENTITY);
     }
 
     public DeduplicatingBlockingQueue(int capacity, Function<? super E, ?> keyExtractor) {
@@ -126,6 +130,16 @@ public final class DeduplicatingBlockingQueue<E> extends AbstractQueue<E>
         hash ^= hash >>> 13;
         hash *= 0xc2b2ae35;
         return hash ^ (hash >>> 16);
+    }
+
+    private Object validatedFactoryKey(Object key, E value) {
+        Object extracted = keyOf(value);
+        if (!Objects.equals(key, extracted)) {
+            throw new IllegalArgumentException("Factory result has a different key");
+        }
+        // The ring already retains the value. Avoid pinning a second equal
+        // object when the value itself is the admission key.
+        return extracted == value ? value : key;
     }
 
     private Object keyOf(E element) {
@@ -266,6 +280,8 @@ public final class DeduplicatingBlockingQueue<E> extends AbstractQueue<E>
         return previousCount;
     }
 
+    // A consumer may already have drained and reclaimed the insertion while
+    // we wait for takeLock. Drop unused payload and key locals before waiting.
     private void signalNotEmpty() {
         acquireLock(takeLock);
         try {
@@ -322,6 +338,7 @@ public final class DeduplicatingBlockingQueue<E> extends AbstractQueue<E>
             putLock.unlock();
         }
         if (previousCount == 0) {
+            key = null;
             signalNotEmpty();
         }
         return element;
@@ -353,14 +370,13 @@ public final class DeduplicatingBlockingQueue<E> extends AbstractQueue<E>
                 return null;
             }
             result = Objects.requireNonNull(factory.apply(key), "factory result");
-            if (!Objects.equals(key, keyOf(result))) {
-                throw new IllegalArgumentException("Factory result has a different key");
-            }
-            previousCount = enqueue(result, key, hash, -slot - 1);
+            factory = null; // Release captured inputs before key validation.
+            previousCount = enqueue(result, validatedFactoryKey(key, result), hash, -slot - 1);
         } finally {
             putLock.unlock();
         }
         if (previousCount == 0) {
+            key = null; // A compact result may have replaced a large equal lookup key.
             signalNotEmpty();
         }
         return result;
@@ -408,9 +424,8 @@ public final class DeduplicatingBlockingQueue<E> extends AbstractQueue<E>
 
         // Deliberately outside putLock: racing callers may create discarded values.
         E candidate = Objects.requireNonNull(factory.apply(key), "factory result");
-        if (!Objects.equals(key, keyOf(candidate))) {
-            throw new IllegalArgumentException("Factory result has a different key");
-        }
+        factory = null; // Release captured inputs before key validation.
+        Object admissionKey = validatedFactoryKey(key, candidate);
 
         int previousCount;
         acquireLock(putLock);
@@ -428,21 +443,46 @@ public final class DeduplicatingBlockingQueue<E> extends AbstractQueue<E>
             if ((int) snapshot == elements.length) {
                 return null;
             }
-            previousCount = enqueue(candidate, key, hash, -slot - 1);
+            previousCount = enqueue(candidate, admissionKey, hash, -slot - 1);
         } finally {
             putLock.unlock();
         }
         if (previousCount == 0) {
+            key = null;
+            admissionKey = null;
             signalNotEmpty();
         }
         return candidate;
     }
 
+    // AbstractQueue.add would retain its argument while offer waits to signal.
+    @Override
+    public boolean add(E element) {
+        int previousCount = tryInsert(element);
+        if (previousCount < 0) {
+            throw new IllegalStateException("Queue full");
+        }
+        if (previousCount == 0) {
+            element = null;
+            signalNotEmpty();
+        }
+        return true;
+    }
+
     @Override
     public boolean offer(E element) {
+        int previousCount = tryInsert(element);
+        if (previousCount == 0) {
+            element = null;
+            signalNotEmpty();
+        }
+        return previousCount >= 0;
+    }
+
+    // Return the previous count on insertion, or -1 for a duplicate or full queue.
+    private int tryInsert(E element) {
         Object key = keyOf(element);
         int hash = spread(key);
-        int previousCount;
         acquireLock(putLock);
         try {
             checkOpen();
@@ -453,16 +493,12 @@ public final class DeduplicatingBlockingQueue<E> extends AbstractQueue<E>
                 if ((int) snapshot < elements.length) {
                     notFull.signal();
                 }
-                return false;
+                return -1;
             }
-            previousCount = enqueue(element, key, hash, -slot - 1);
+            return enqueue(element, key, hash, -slot - 1);
         } finally {
             putLock.unlock();
         }
-        if (previousCount == 0) {
-            signalNotEmpty();
-        }
-        return true;
     }
 
     /**
@@ -489,7 +525,9 @@ public final class DeduplicatingBlockingQueue<E> extends AbstractQueue<E>
     public int offerAll(Collection<? extends E> source) {
         Objects.requireNonNull(source, "source");
         Object[] batch = source.toArray();
-        Object[] batchKeys = new Object[batch.length];
+        source = null; // A temporary source can otherwise pin every skipped or drained element.
+        // With identity keys the private snapshot already holds every key.
+        Object[] batchKeys = keyExtractor == IDENTITY ? batch : new Object[batch.length];
         int[] hashes = new int[batch.length];
         for (int i = 0; i < batch.length; i++) {
             @SuppressWarnings("unchecked")
@@ -538,6 +576,10 @@ public final class DeduplicatingBlockingQueue<E> extends AbstractQueue<E>
             }
             putLock.unlock();
             if (notifyConsumers) {
+                // Waiting for takeLock must not pin an unaccepted suffix or its keys.
+                batch = null;
+                batchKeys = null;
+                hashes = null;
                 signalNotEmpty();
             }
         }
@@ -546,19 +588,28 @@ public final class DeduplicatingBlockingQueue<E> extends AbstractQueue<E>
 
     @Override
     public void put(E element) throws InterruptedException {
-        insertWaiting(element, 0L, false);
+        if (insertWaiting(element, 0L, false) == 0) {
+            element = null;
+            signalNotEmpty();
+        }
     }
 
     @Override
     public boolean offer(E element, long timeout, TimeUnit unit) throws InterruptedException {
-        return insertWaiting(element, unit.toNanos(timeout), true);
+        int previousCount = insertWaiting(element, unit.toNanos(timeout), true);
+        if (previousCount == 0) {
+            element = null;
+            signalNotEmpty();
+        }
+        return previousCount >= 0;
     }
 
-    private boolean insertWaiting(E element, long nanos, boolean timed)
+    // Return the pre-insertion count, or -1 for a duplicate or timeout.
+    // Signal in the caller so neither frame retains a drained element while waiting for takeLock.
+    private int insertWaiting(E element, long nanos, boolean timed)
             throws InterruptedException {
         Object key = keyOf(element);
         int hash = spread(key);
-        int previousCount;
         acquireInterruptibly(putLock);
         try {
             for (;;) {
@@ -570,15 +621,14 @@ public final class DeduplicatingBlockingQueue<E> extends AbstractQueue<E>
                     if ((int) snapshot < elements.length) {
                         notFull.signal();
                     }
-                    return false;
+                    return -1;
                 }
                 if ((int) snapshot < elements.length) {
-                    previousCount = enqueue(element, key, hash, -slot - 1);
-                    break;
+                    return enqueue(element, key, hash, -slot - 1);
                 }
                 if (timed) {
                     if (nanos <= 0L) {
-                        return false;
+                        return -1;
                     }
                 }
                 waitingProducers++;
@@ -600,10 +650,6 @@ public final class DeduplicatingBlockingQueue<E> extends AbstractQueue<E>
             }
             putLock.unlock();
         }
-        if (previousCount == 0) {
-            signalNotEmpty();
-        }
-        return true;
     }
 
     @Override
@@ -811,45 +857,97 @@ public final class DeduplicatingBlockingQueue<E> extends AbstractQueue<E>
         return ((hole - home) & mask) < ((scan - home) & mask);
     }
 
-    @Override public int drainTo(Collection<? super E> target) {
-        return drainTo(target, Integer.MAX_VALUE);
+    // Each overload must drop its own target reference before finishDrain
+    // can block on a producer. Delegation would keep the caller's copy live.
+    @Override
+    public int drainTo(Collection<? super E> target) {
+        checkDrainTarget(target);
+        int removed = 0;
+        acquireLock(takeLock);
+        try {
+            int limit = prepareDrain(target, Integer.MAX_VALUE);
+            for (; removed < limit; removed++) {
+                drainOne(target);
+            }
+            return removed;
+        } finally {
+            target = null;
+            finishDrain(removed);
+        }
     }
 
     @Override
     public int drainTo(Collection<? super E> target, int maxElements) {
-        Objects.requireNonNull(target, "target");
-        if (target == this) {
-            throw new IllegalArgumentException("Cannot drain into self");
-        }
+        checkDrainTarget(target);
         if (maxElements <= 0) {
             return 0;
         }
         int removed = 0;
-        int previousCount = 0;
         acquireLock(takeLock);
         try {
-            int limit = Math.min(maxElements, (int) state.get());
-            try {
-                while (removed < limit) {
-                    target.add(elementAt(consumer.index));
-                    consumer.index = next(consumer.index);
-                    removed++;
-                }
-            } finally {
-                if (removed > 0) {
-                    previousCount = (int) state.getAndAdd(DEQUEUE_DELTA * removed);
-                    if (previousCount > removed) {
-                        notEmpty.signal();
-                    }
+            int limit = prepareDrain(target, maxElements);
+            for (; removed < limit; removed++) {
+                drainOne(target);
+            }
+            return removed;
+        } finally {
+            target = null;
+            finishDrain(removed);
+        }
+    }
+
+    private void checkDrainTarget(Collection<?> target) {
+        Objects.requireNonNull(target, "target");
+        if (target == this) {
+            throw new IllegalArgumentException("Cannot drain into self");
+        }
+    }
+
+    private int prepareDrain(Collection<?> target, int maxElements) {
+        int limit = Math.min(maxElements, (int) state.get());
+        // Reserve before removing anything. Subclasses may override add
+        // or ensureCapacity with user callbacks.
+        if (target.getClass() == ArrayList.class) {
+            int size = target.size();
+            if (limit > Integer.MAX_VALUE - size) {
+                throw new OutOfMemoryError("Required array length too large");
+            }
+            ((ArrayList<?>) target).ensureCapacity(size + limit);
+        }
+        return limit;
+    }
+
+    private void drainOne(Collection<? super E> target) {
+        target.add(elementAt(consumer.index));
+        consumer.index = next(consumer.index);
+    }
+
+    // Publish only the completed prefix, including on target failure.
+    private void finishDrain(int removed) {
+        int previousCount = 0;
+        try {
+            if (removed > 0) {
+                previousCount = (int) state.getAndAdd(DEQUEUE_DELTA * removed);
+                if (previousCount > removed) {
+                    notEmpty.signal();
                 }
             }
         } finally {
             takeLock.unlock();
             if (removed > 0) {
                 afterDequeue(previousCount, removed);
+                // A closed queue has no future insertions to clean a partial drain.
+                // Full and empty transitions already reclaim in afterDequeue.
+                if (previousCount < elements.length && previousCount > removed
+                        && closed && putLock.tryLock()) {
+                    try {
+                        trimRetiredLocked(state.get());
+                    } finally {
+                        putLock.unlock();
+                    }
+                }
             }
         }
-        return removed;
     }
 
     private void fullyLock() {
@@ -864,28 +962,35 @@ public final class DeduplicatingBlockingQueue<E> extends AbstractQueue<E>
 
     @Override
     public boolean addAll(Collection<? extends E> source) {
-        if (source == this || !(source instanceof DeduplicatingBlockingQueue<?> queue)) {
+        if (source == this || !(source instanceof DeduplicatingBlockingQueue<?>)) {
             return super.addAll(source);
         }
         // Release source locks before callbacks. Keep partial failures in add().
-        Object[] snapshot = queue.snapshotElements(true);
+        Object[] snapshot = ((DeduplicatingBlockingQueue<?>) source).snapshotElements(true);
+        source = null; // A temporary queue would otherwise retain the entire snapshot prefix.
         for (int i = 0; i < snapshot.length; i++) {
-            @SuppressWarnings("unchecked")
-            E value = (E) snapshot[i];
-            snapshot[i] = null; // Consumers may already drain the published prefix.
-            add(value);
+            // Do not keep a drained value in this frame while add waits to notify.
+            add(takeSnapshotElement(snapshot, i));
         }
         return snapshot.length != 0;
     }
 
+    @SuppressWarnings("unchecked")
+    private E takeSnapshotElement(Object[] snapshot, int index) {
+        E value = (E) snapshot[index];
+        snapshot[index] = null;
+        return value;
+    }
+
     @Override
     public boolean containsAll(Collection<?> source) {
-        if (!(source instanceof DeduplicatingBlockingQueue<?> queue)) {
+        if (!(source instanceof DeduplicatingBlockingQueue<?>)) {
             return super.containsAll(source);
         }
         // Capture the same FIFO snapshot as iterator(), without removal tickets.
         // Release the source locks before checking each element in this queue.
-        Object[] snapshot = queue.snapshotElements(true);
+        Object[] snapshot = ((DeduplicatingBlockingQueue<?>) source).snapshotElements(true);
+        source = null; // A temporary queue would otherwise retain the entire snapshot prefix.
         for (int i = 0; i < snapshot.length; i++) {
             if (!contains(snapshot[i])) {
                 return false;
@@ -1114,6 +1219,19 @@ public final class DeduplicatingBlockingQueue<E> extends AbstractQueue<E>
         if (length > Integer.MAX_VALUE) {
             throw new OutOfMemoryError("Queue string too large");
         }
+        if (snapshot.length == 1) {
+            // Avoid a second full-sized buffer for a single formatted value.
+            return "[" + (String) snapshot[0] + "]";
+        }
+        // For long text, StringJoiner's reference array costs less than a
+        // second full text buffer. Keep short entries on the compact path.
+        if (length >= 4096 && length >= 64L * snapshot.length) {
+            StringJoiner result = new StringJoiner(", ", "[", "]");
+            for (Object text : snapshot) {
+                result.add((String) text);
+            }
+            return result.toString();
+        }
         StringBuilder result = new StringBuilder((int) length).append('[');
         for (int i = 0; i < snapshot.length; i++) {
             if (i != 0) {
@@ -1160,14 +1278,24 @@ public final class DeduplicatingBlockingQueue<E> extends AbstractQueue<E>
     }
 
     @Override
+    public <T> T[] toArray(IntFunction<T[]> generator) {
+        // Match Collection's single generator call before acquiring either lock.
+        T[] array = generator.apply(0);
+        generator = null; // Release captured inputs before allocating the snapshot.
+        return toArray(array);
+    }
+
+    @Override
     public <T> T[] toArray(T[] array) {
         Objects.requireNonNull(array, "array");
         fullyLock();
         try {
             int count = (int) state.get();
             if (array.length < count) {
+                Class<?> component = array.getClass().getComponentType();
+                array = null; // Release a temporary array and its contents before allocating.
                 @SuppressWarnings("unchecked") // Preserve the caller's runtime component type.
-                T[] allocated = (T[]) Array.newInstance(array.getClass().getComponentType(), count);
+                T[] allocated = (T[]) Array.newInstance(component, count);
                 array = allocated;
             }
             copyElements(array, count);

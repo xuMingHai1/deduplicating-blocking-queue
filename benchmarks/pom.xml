@@ -4,7 +4,7 @@
   <modelVersion>4.0.0</modelVersion>
   <parent>
     <groupId>io.github.xuminghai1</groupId><artifactId>deduplicating-blocking-queue-parent</artifactId>
-    <version>0.1.0-alpha.6</version>
+    <version>0.1.0-alpha.7</version>
   </parent>
   <artifactId>deduplicating-blocking-queue-benchmarks</artifactId>
   <name>Queue JMH benchmarks</name>

@@ -20,6 +20,26 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 final class DeduplicatingBlockingQueueFactoryTest {
     private static final long TIMEOUT_SECONDS = 5L;
 
+    @Test
+    void factoryIndexReusesCanonicalElementWhenItIsItsOwnKey() throws ReflectiveOperationException {
+        Field keys = DeduplicatingBlockingQueue.class.getDeclaredField("keys");
+        keys.setAccessible(true);
+        for (boolean outside : new boolean[] {false, true}) {
+            var queue = new DeduplicatingBlockingQueue<String>(1);
+            String lookup = new String("same");
+            String value = new String("same");
+            String accepted = outside
+                    ? queue.offerOrGetOutsideLock(lookup, ignored -> value)
+                    : queue.offerOrGet(lookup, ignored -> value);
+
+            assertSame(value, accepted);
+            assertSame(value, ((Object[]) keys.get(queue))[0]);
+            assertSame(value, queue.offerOrGet(lookup));
+            assertSame(value, queue.remove());
+            assertSame(lookup, queue.offerOrGet(lookup));
+        }
+    }
+
     private enum Failure {
         FACTORY, NULL_RESULT, NULL_KEY, WRONG_KEY, EXTRACTOR, EQUALITY;
 
