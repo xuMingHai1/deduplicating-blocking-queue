@@ -35,9 +35,9 @@ git push origin "refs/tags/v$V"
 
 ### 两次审批和恢复
 
-1. `check` 核对提交、版本、CI、审批规则、Release 和 Central 坐标。首次批准 `stage` 后，工作流从该提交归档、构建、签名、验签，按 USER_MANAGED 上传。查看运行摘要中的 deployment ID，等待 VALIDATED 和 GitHub 草稿生成。
+1. `check` 核对提交、版本、CI、审批规则、Release 和 Central 坐标。首次批准 `stage` 后，工作流从该提交归档、构建、签名、验签，按 USER_MANAGED 上传并创建 GitHub 草稿。查看运行摘要中的 deployment ID。Central 校验在 `publish` 阶段等待到 VALIDATED，避免校验较慢时重复上传。
 2. 对照 Central Portal、签名指纹、标签和草稿附件，补充变更说明和兼容性限制。再次批准 `publish` 即授权正式发布。工作流重新下载并验证附件，发布 Central，用全新 Maven 缓存运行独立消费者并比对 JAR，随后公开 GitHub Release，复核下载和源码构建。带后缀的版本标记为预发布。
-3. 如果 CI 尚未通过，可等通过后重跑预检。若上传后失败，先按 ID 查询 Portal，并检查远端标签和草稿。只有 `publish` 失败时使用 Re-run failed jobs 复用原 deployment 和摘要。已在 PUBLISHING 或 PUBLISHED 的部署不会重复提交。若 `stage` 部分完成，按下方手动步骤从现有部署恢复，避免重复上传、删除或移动标签。已发布版本不可覆盖。
+3. 如果 CI 尚未通过，可等通过后重跑预检。若上传后失败，先按 ID 查询 Portal，并检查远端标签和草稿。`publish` 失败时使用 Re-run failed jobs 复用原 deployment 和摘要。已在 PUBLISHING 或 PUBLISHED 的部署不会重复提交。若 `stage` 部分完成，先保留运行摘要中的 deployment ID，再按下方手动步骤从现有部署恢复，避免重复上传、删除或移动标签。已发布版本不可覆盖。
 
 ## 手动发布与故障恢复
 
