@@ -124,7 +124,6 @@ upload() {
   [[ $DEPLOYMENT =~ ^[a-fA-F0-9-]{36}$ ]] || fail "Invalid deployment ID"
   echo "deployment=$DEPLOYMENT" >> "$GITHUB_OUTPUT"
   echo "Check deployment $DEPLOYMENT for $tag before approving publication." >> "$GITHUB_STEP_SUMMARY"
-  wait_for_state VALIDATED
 }
 
 draft() {
@@ -174,6 +173,12 @@ case $1 in
   draft) draft ;;
   verify-draft) verify_assets ;;
   publish)
+    state=$(deployment_state)
+    case $state in
+      PENDING|VALIDATING) wait_for_state VALIDATED ;;
+      VALIDATED|PUBLISHING|PUBLISHED) ;;
+      *) fail "Deployment is not ready: $state" ;;
+    esac
     case $(deployment_state) in
       VALIDATED) portal_request "$portal/deployment/$DEPLOYMENT" ;;
       PUBLISHING|PUBLISHED) ;;
@@ -184,18 +189,18 @@ case $1 in
   public)
     out="$RUNNER_TEMP/rechecked"
     verify_assets
-    draft_status=$(gh release view "$tag" --json isDraft --jq .isDraft)
-    if [[ $draft_status == true ]]; then
-      gh release edit "$tag" --draft=false
-    fi
     out="$RUNNER_TEMP/public"
     verify_assets
-    unset GH_TOKEN
     mkdir "$RUNNER_TEMP/tar" "$RUNNER_TEMP/zip"
     tar xzf "$out/$name.tar.gz" -C "$RUNNER_TEMP/tar"
     unzip -q "$out/$name.zip" -d "$RUNNER_TEMP/zip"
     diff -qr "$RUNNER_TEMP/tar" "$RUNNER_TEMP/zip"
     cd "$RUNNER_TEMP/tar/$name"
-    mvn -B -ntp verify ;;
+    mvn -B -ntp verify
+    draft_status=$(gh release view "$tag" --json isDraft --jq .isDraft)
+    if [[ $draft_status == true ]]; then
+      gh release edit "$tag" --draft=false
+    fi
+    verify_assets ;;
   *) fail "Unknown release step" ;;
 esac
