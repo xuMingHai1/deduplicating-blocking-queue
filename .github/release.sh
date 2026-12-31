@@ -195,8 +195,12 @@ case $1 in
     tar xzf "$out/$name.tar.gz" -C "$RUNNER_TEMP/tar"
     unzip -q "$out/$name.zip" -d "$RUNNER_TEMP/zip"
     diff -qr "$RUNNER_TEMP/tar" "$RUNNER_TEMP/zip"
-    cd "$RUNNER_TEMP/tar/$name"
-    mvn -B -ntp verify
+    (
+      unset GH_TOKEN
+      cd "$RUNNER_TEMP/tar/$name"
+      mvn -B -ntp verify
+    )
+    export GH_REPO="$GITHUB_REPOSITORY"
     draft_status=$(gh release view "$tag" --json isDraft --jq .isDraft)
     if [[ $draft_status == true ]]; then
       gh release edit "$tag" --draft=false
