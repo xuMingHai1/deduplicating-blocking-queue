@@ -201,6 +201,7 @@ case $1 in
     if [[ $draft_status == true ]]; then
       gh release edit "$tag" --draft=false
     fi
+    out="$RUNNER_TEMP/public-after"
     verify_assets ;;
   *) fail "Unknown release step" ;;
 esac
