@@ -67,12 +67,26 @@ PY
   echo "Review $tag at $GITHUB_SHA · $ci" >> "$GITHUB_STEP_SUMMARY"
 }
 
+import_signing_key() {
+  local armor=${GPG_PRIVATE_KEY:?}
+  unset GPG_PRIVATE_KEY
+  armor=${armor#$'\xef\xbb\xbf'}
+  armor=${armor//\\r\\n/$'\n'}
+  armor=${armor//\\n/$'\n'}
+  armor=${armor//$'\r\n'/$'\n'}
+  armor=${armor#"${armor%%[![:space:]]*}"}
+  armor=${armor%"${armor##*[![:space:]]}"}
+  [[ $armor == '-----BEGIN PGP PRIVATE KEY BLOCK-----'$'\n'*$'\n''-----END PGP PRIVATE KEY BLOCK-----' ]] ||
+    fail "Expected a complete armored private key in release/GPG_PRIVATE_KEY"
+  gpg --batch --import <<<"$armor" 2>/dev/null ||
+    fail "Invalid OpenPGP data in release/GPG_PRIVATE_KEY. Check the original export."
+}
+
 sign() {
   export GNUPGHOME="$RUNNER_TEMP/gnupg"
   mkdir -m700 "$GNUPGHOME" "$out"
   trap 'gpgconf --kill gpg-agent; rm -rf -- "$GNUPGHOME"' EXIT
-  gpg --batch --import <<<"${GPG_PRIVATE_KEY:?}"
-  unset GPG_PRIVATE_KEY
+  import_signing_key
   : "${MAVEN_GPG_PASSPHRASE:?}"
   git archive --prefix="$name/" --format=tar.gz -o "$out/$name.tar.gz" "$GITHUB_SHA"
   git archive --prefix="$name/" --format=zip -o "$out/$name.zip" "$GITHUB_SHA"
